@@ -25,7 +25,14 @@ verified against `expresto/docs/plugin-system.md` and
 ## Packaging rules
 
 - `expresto-server` is a **peerDependency** (`>=1.4.0`), never bundled;
-  types imported from `expresto-server` only.
+  types imported from `expresto-server` only. Decision 2026-12-25: no separate
+  contracts package - the edge is one-way (the framework loads plugins only via
+  runtime `import()` from config, never imports them at compile time), the
+  contract types are SemVer-protected public API of the framework itself, and a
+  split package would buy a second publish cycle plus version-alignment matrix
+  for nothing. Version skew is handled instead by CI type-checking against the
+  minimum supported and latest framework versions. The peer floor rises to the
+  first release containing the dependsOn passthrough once PR #20 merges.
 - Driver packages (`oracledb`, `pg`, `mariadb`) stay optional peer deps
   per adapter, resolved lazily (roadmap capabilities model).
 - Dual ESM/CJS exports keep working for the plugin subpath; `types`

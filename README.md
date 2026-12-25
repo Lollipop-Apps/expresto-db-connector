@@ -16,6 +16,7 @@ This project is an attempt to offer such a standardized way, so projects can swi
 11. SQL dialect pass-through with documented per-driver differences (replaces "ANSI SQL Support", no compatibility promise)
 12. Function/Procedure/Package-Calling
 13. SSL/TLS Connection
+14. expresto Referenz-Plugin (docs/expresto-plugin.md)
 
 Since every vendor offers its own driver implementation, this will serve as a unified wrapper that uses each vendor driver underneath.
 

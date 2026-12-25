@@ -252,6 +252,7 @@ Each package: own branch, code + tests + docs together, green gates
 before merge (house rules; no build artifacts or node_modules in the
 repo). v1 milestone = bind contract + pooling + transactions +
 executeMany + result-metadata subset + TLS mapping + TLS security gate
++ reference-plugin proofs (`docs/expresto-plugin.md`)
 + the full DDL/DML integration suite of
 `docs/test-data-model.md` (data model `shop`) green on all three
 drivers, run twice per instance.
@@ -287,6 +288,11 @@ drivers, run twice per instance.
   `docs/test-data-model.md` (model `shop`) as the shared suite; green on
   every adapter as it lands (Oracle first). This suite is the v1 release
   gate.
+- **RP - expresto reference plugin**: package the connector as the
+  model expresto plugin per `docs/expresto-plugin.md` (plugin entry,
+  lifecycle service with health/shutdown, rollback cleanup, event
+  namespacing, peerDependency packaging, plugin-demo example, contract
+  tests). The five acceptance proofs in that file are the gate.
 - **P7 - Result metadata (v1 subset)**: column name, normalized type
   category, nullable, precision/scale, plus unfiltered
   `vendorType`/`vendorValue` passthrough; type mapping table with a

@@ -251,7 +251,10 @@ realistic, the capabilities model must be finalized before adapter one
 Each package: own branch, code + tests + docs together, green gates
 before merge (house rules; no build artifacts or node_modules in the
 repo). v1 milestone = bind contract + pooling + transactions +
-executeMany + result-metadata subset + TLS mapping + TLS security gate.
+executeMany + result-metadata subset + TLS mapping + TLS security gate
++ the full DDL/DML integration suite of
+`docs/test-data-model.md` (data model `shop`) green on all three
+drivers, run twice per instance.
 
 - **P0 - Scaffolding**: TypeScript, npm package `expresto-db-connector`,
   CI (lint, build, unit tests), test harness design. Integration tests

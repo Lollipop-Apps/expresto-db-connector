@@ -1,2 +1,23 @@
 # expresto-db-connector
-Standardized connector for relational databases like JDBC
+
+Node.js does not offer a standardized way to connect to relational databases like JDBC does. A driver for each vendor, but a standardized interface.
+This project is an attempt to offer such a standardized way, so projects can switch to a different database if the have the need to do so. The main reason for this project is how querying the tables is handled. Some drivers offer named binding variables, others have positional variables and others offer both.
+
+1. Connection pooling
+2. Transaction Handling
+3. Named Binding Variables
+4. Standardized metadata
+5. Non-Blocking
+6. Batching
+7. Vendor-specific driver options
+8. Tracing
+9. OpenTelemetry Integration
+10. Query statistics
+11. ANSI SQL Support
+12. Function/Procedure/Package-Calling
+
+Since every vendor offers its own driver implementation, this will serve as a unified wrapper that uses each vendor driver underneath.
+
+1. Oracle ([https://github.com/oracle/node-oracledb](https://github.com/oracle/node-oracledb))
+2. PostgreSQL ([https://node-postgres.com](https://node-postgres.com))
+3. MariaDB ([https://mariadb.com/docs/connectors/mariadb-connector-nodejs](https://www.npmjs.com/package/mariadb))

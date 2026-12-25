@@ -254,10 +254,11 @@ repo). v1 milestone = bind contract + pooling + transactions +
 executeMany + result-metadata subset + TLS mapping + TLS security gate.
 
 - **P0 - Scaffolding**: TypeScript, npm package `expresto-db-connector`,
-  CI (lint, build, unit tests), test harness design. No Docker (house
-  rule): integration tests run against locally installed/managed DB
-  instances, driver suites skip cleanly when their target is not
-  configured.
+  CI (lint, build, unit tests), test harness design. Integration tests
+  run against DB container instances on the internal test host (image
+  selection in `docs/db-test-images.md`); dev machines stay
+  container-free (house rule), driver suites skip cleanly when their
+  target is not configured.
 - **P1 - Core contract + capabilities model**: `execute` with the full
   named-bind contract (3.1-3.4), strictness checks, unified error model,
   event hooks, capabilities model (before the first adapter),

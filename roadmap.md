@@ -81,7 +81,7 @@ connector must build it from scratch.
 
 ## 3. Point 3: named binding, contract modeled on Oracle
 
-Decision (fixed by Thomas): the Oracle named-bind API is the blueprint —
+Decision (fixed by Thomas): the Oracle named-bind API is the blueprint -
 it is the only one of the three that natively covers every side of the
 contract (IN/OUT/INOUT, named and positional, array DML, REF CURSOR). The
 unified call mirrors `connection.execute(sql, bindParams, options)`:

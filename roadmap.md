@@ -283,6 +283,10 @@ drivers, run twice per instance.
   `fullResult`, pg -> chunked multi-row VALUES + prepared loop fallback;
   mechanism named via capabilities, `chunkSize` configurable, silent
   row-by-row fallback forbidden (explicit option only).
+- **T1 - Data-model integration suite**: implement the DDL/DML corpus of
+  `docs/test-data-model.md` (model `shop`) as the shared suite; green on
+  every adapter as it lands (Oracle first). This suite is the v1 release
+  gate.
 - **P7 - Result metadata (v1 subset)**: column name, normalized type
   category, nullable, precision/scale, plus unfiltered
   `vendorType`/`vendorValue` passthrough; type mapping table with a

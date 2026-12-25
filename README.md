@@ -13,7 +13,7 @@ This project is an attempt to offer such a standardized way, so projects can swi
 8. Tracing
 9. OpenTelemetry Integration
 10. Query statistics
-11. ANSI SQL Support
+11. SQL dialect pass-through with documented per-driver differences (replaces "ANSI SQL Support", no compatibility promise)
 12. Function/Procedure/Package-Calling
 13. SSL/TLS Connection
 

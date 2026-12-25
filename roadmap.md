@@ -27,10 +27,9 @@ They fall into three classes:
 **Point 11 (ANSI SQL Support) cannot be delivered as promised.** No vendor
 driver runs in an ANSI conformance mode; no connector can erase dialect
 differences in types, pagination, DDL, RETURNING or string semantics.
-Advisory verdict (Francesco): remove the point and replace it with "SQL
-passes through unchanged; dialect differences are documented per driver".
-A fake compatibility promise costs more trust than it buys. **Decision
-pending with Thomas** (it is his README feature list).
+Decision (Thomas, 2026-12-25): the point is replaced as proposed by the
+advisory - SQL passes through unchanged, dialect differences are
+documented per driver; README point 11 updated accordingly.
 
 Consequence for the interface: a **capability discovery** object per driver
 (`outBinds`, `packages`, `perRowBatchErrors`, `batchMechanism`,
@@ -171,7 +170,7 @@ parser).
 
 Unified error family for 3.2-3.4: `unknown-placeholder`,
 `missing-placeholder`, `extra-bind-value`, `mixed-bind-modes`,
-`unsupported-out-param` — one code each, driver codes preserved in
+`unsupported-out-param` - one code each, driver codes preserved in
 `cause`.
 
 ## 4. Architecture
@@ -198,7 +197,7 @@ app code
 
 - **Event hooks are the seam**: the core emits before/after/error per
   execution with masked SQL, duration, rowCount. Points 8/9/10 are
-  consumers of these events, never part of the adapter interface — that
+  consumers of these events, never part of the adapter interface - that
   keeps adapters thin and a fourth vendor cheap.
 - **OpenTelemetry lives in a separate package** (e.g. `expresto-otel`)
   consuming those events, plus enabling the official
@@ -227,19 +226,19 @@ app code
 ## 5. Advisory integration (Francesco, card t_10e07a47)
 
 Per-point verdicts adopted: implement 1, 2, 3, 5, 6, 7, 8, 13; modify 4,
-9, 10, 12; remove 11 (pending Thomas, see section 1). Premortem top 3:
-the bind parser, type/metadata fidelity, and the stored-routine layer —
-all three are reflected in the phases and risks below.
+9, 10, 12; remove 11 (approved by Thomas 2026-12-25, see section 1).
+Premortem top 3: the bind parser, type/metadata fidelity, and the
+stored-routine layer, all three reflected in the phases and risks below.
 
 His open assumptions, resolved by the driver documentation analysis:
 
 | Assumption | Resolution |
 |---|---|
-| MariaDB `namedPlaceholders` applies to `execute()` too | **Confirmed** — names map to positional binary parameters (`placeHolderIndex` in execute.js); the core parser therefore shrinks to pg-only, MariaDB uses native binds plus core strictness checks |
-| MariaDB OUT comes natively via `execute()` | **False** — OUT requires the user-variable rewrite (3.4); emulation stays in scope |
+| MariaDB `namedPlaceholders` applies to `execute()` too | **Confirmed** - names map to positional binary parameters (`placeHolderIndex` in execute.js); the core parser therefore shrinks to pg-only, MariaDB uses native binds plus core strictness checks |
+| MariaDB OUT comes natively via `execute()` | **False** - OUT requires the user-variable rewrite (3.4); emulation stays in scope |
 | pg OUT arrives as result row of `CALL` | **Confirmed** (PG 11+ docs); normalization into `outBinds` is straightforward |
 | pg 65535-parameter limit for chunked multi-row VALUES | **Confirmed** as protocol fact (Bind message parameter count is int16 in the PostgreSQL FE/BE protocol) |
-| Parser bugs are theoretical | **Refuted** — oracle/node-oracledb#1605 (apostrophe in comment -> bogus NJS-097, fixed in 6.2); golden corpus mandated in 3.3 |
+| Parser bugs are theoretical | **Refuted** - oracle/node-oracledb#1605 (apostrophe in comment -> bogus NJS-097, fixed in 6.2); golden corpus mandated in 3.3 |
 
 Scenarios that would change the shape of this roadmap (from the advisory):
 if the first real workload is an Oracle procedure legacy, point 12 grows
@@ -295,10 +294,10 @@ executeMany + result-metadata subset + TLS mapping + TLS security gate.
 - **P9 - Stored programs v1**: procedures/functions through `execute()`
   with OUT binds per 3.4 (no second API); Oracle packages as qualified
   call text only; REF CURSOR and package introspection explicitly v2.
-- **P10 - Dialect documentation** (replaces README point 11, pending
-  Thomas): SQL passes through unchanged; per-driver dialect notes
-  (paging, quoting, isolation, date/number semantics); quoting helpers
-  per vendor; MariaDB `sql_mode` presets via sessionVariables.
+- **P10 - Dialect documentation** (replaces README point 11, approved by
+  Thomas 2026-12-25): SQL passes through unchanged; per-driver dialect
+  notes (paging, quoting, isolation, date/number semantics); quoting
+  helpers per vendor; MariaDB `sql_mode` presets via sessionVariables.
 - **P11 - Attachable consumers**: `expresto-otel` package (events ->
   spans/metrics, official oracledb/pg instrumentation enabled, mariadb
   instrumentation following DB semantic conventions), statistics
@@ -332,7 +331,7 @@ executeMany + result-metadata subset + TLS mapping + TLS security gate.
    gate in P8, not more code.
 6. **Security by configuration**: client-side substitution (MariaDB
    `query()`), `multipleStatements`, `rejectUnauthorized: false`, bind
-   values in telemetry — all opt-in with warnings, off by default.
+   values in telemetry - all opt-in with warnings, off by default.
 7. **Double spans** once official OTel instrumentations and the
    `expresto-otel` consumer are both active. Connector-level spans stay
    parents; integration tests assert parent/child structure.

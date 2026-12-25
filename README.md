@@ -20,4 +20,4 @@ Since every vendor offers its own driver implementation, this will serve as a un
 
 1. Oracle ([https://github.com/oracle/node-oracledb](https://github.com/oracle/node-oracledb))
 2. PostgreSQL ([https://node-postgres.com](https://node-postgres.com))
-3. MariaDB ([https://mariadb.com/docs/connectors/mariadb-connector-nodejs](https://www.npmjs.com/package/mariadb))
+3. MariaDB ([https://www.npmjs.com/package/mariadb](https://www.npmjs.com/package/mariadb))

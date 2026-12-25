@@ -259,8 +259,8 @@ drivers, run twice per instance.
 
 - **P0 - Scaffolding**: TypeScript, npm package `expresto-db-connector`,
   CI (lint, build, unit tests), test harness design. Integration tests
-  run against DB container instances on the internal test host (image
-  selection in `docs/db-test-images.md`); dev machines stay
+  run against DB container instances on a dedicated internal test host
+  (image selection in `docs/db-test-images.md`); dev machines stay
   container-free (house rule), driver suites skip cleanly when their
   target is not configured.
 - **P1 - Core contract + capabilities model**: `execute` with the full

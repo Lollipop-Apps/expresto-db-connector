@@ -144,6 +144,7 @@ CREATE TABLE raw_payload (
 | timestamp default | `SYSTIMESTAMP` | `now()` | `current_timestamp()` |
 | identifier case | uppercase by default | lowercase folding | as written |
 | unique violation | ORA-00001 | SQLSTATE 23505 | errno 1062 / SQLSTATE 23000 |
+| check violation | ORA-02290 | SQLSTATE 23514 | errno 3819 or 4025 (11.8 raises ER_CONSTRAINT_FAILED 4025, measured 2026-12-25) |
 | check on FK delete | cascade | cascade | cascade (InnoDB) |
 
 ## DML corpus (T1 suite, identical assertions on all three)
@@ -172,4 +173,10 @@ Rules for the suite: no vendor-specific SQL outside the DDL files;
 everything else goes through the connector contract (`:name` binds,
 `executeMany`, error family). The suite is the v1 release gate and must
 be green on all three drivers, run twice against the same instances
-(repeat property).
+(repeat property). Measured pitfalls (2026-12-25): node-oracledb thin
+never autocommits, so the corpus must end its setup phase with an
+explicit COMMIT before testing rollback/commit semantics; `executeMany`
+returns a scalar `rowsAffected` unless per-row error mode is requested;
+RETURNING lands in `outBinds`, not an `outValues` property; constraint
+errors carry the ORA code in `e.code` ("ORA-00001"), `e.errorCode` is
+undefined for them - error mapping must read `code`, not `errorCode`.

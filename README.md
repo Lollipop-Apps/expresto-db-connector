@@ -15,6 +15,7 @@ This project is an attempt to offer such a standardized way, so projects can swi
 10. Query statistics
 11. ANSI SQL Support
 12. Function/Procedure/Package-Calling
+13. SSL/TLS Connection
 
 Since every vendor offers its own driver implementation, this will serve as a unified wrapper that uses each vendor driver underneath.
 

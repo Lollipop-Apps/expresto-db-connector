@@ -1,3 +1,10 @@
+---
+title: Testing the connector
+description: Unit plus per-driver integration suites, DBCONN_* environment configuration, clean-skip behavior. Read before running or extending tests.
+group: Testing
+order: 10
+full: true
+---
 # Testing the connector
 
 Two layers, one command:

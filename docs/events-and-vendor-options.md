@@ -1,3 +1,10 @@
+---
+title: Event hooks and vendorOptions
+description: before/after execute and error/warning event hooks plus the vendorOptions passthrough seam. Read for tracing, statistics or vendor escape hatches.
+group: Core Concepts
+order: 30
+full: true
+---
 # Event Hooks and vendorOptions Passthrough (P1)
 
 Both are core seams from roadmap.md section 4. They keep consumers

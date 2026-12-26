@@ -25,6 +25,8 @@
   },
   "files": [
     "dist",
+    "llms.txt",
+    "llms-full.txt",
     "README.md",
     "LICENSE"
   ],
@@ -45,7 +47,9 @@
     "typecheck": "tsc -p tsconfig.json",
     "lint": "eslint .",
     "test": "vitest run --reporter=verbose",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "docs:llms": "node scripts/gen-llms.mjs",
+    "docs:llms:check": "node scripts/gen-llms.mjs --check"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

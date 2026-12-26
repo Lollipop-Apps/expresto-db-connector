@@ -1,3 +1,10 @@
+---
+title: README
+description: Project entry point - what the connector is, driver list, current status (P1 core + Oracle + MariaDB adapters), docs map. Read first.
+group: Getting Started
+order: 10
+full: true
+---
 # expresto-db-connector
 
 Node.js does not offer a standardized way to connect to relational databases like JDBC does. A driver for each vendor, but a standardized interface.
@@ -49,3 +56,19 @@ target is configured via `DBCONN_*` environment variables. See
 [docs/testing.md](docs/testing.md) for the full configuration reference
 and [docs/db-test-images.md](docs/db-test-images.md) for the test
 instances on the internal test host.
+
+## AI-agent-ready documentation
+
+This repository is prepared for consumption by coding agents:
+
+- [llms.txt](llms.txt) - curated index of every doc page (llmstxt.org
+  convention), each entry stating what the page is and when an agent must
+  read it.
+- [llms-full.txt](llms-full.txt) - all app-relevant pages concatenated for
+  a single context load.
+- [AGENTS.md](AGENTS.md) - rules for agents working **on** this repo
+  (commands, gates, contract duty, git hygiene).
+
+Both generated files are derived artifacts: edit the docs and run
+`npm run docs:llms`; a freshness and link gate in
+`tests/unit/agent-docs.test.ts` keeps them honest.

@@ -1,3 +1,10 @@
+---
+title: Roadmap
+description: Phased implementation plan (P0-P12 plus RP plugin phase) with per-phase acceptance criteria. Read before planning connector work or judging what is intentionally missing.
+group: Repository
+order: 10
+full: false
+---
 # Roadmap: expresto-db-connector
 
 Standardized relational database connector for Node.js, modeled after JDBC:

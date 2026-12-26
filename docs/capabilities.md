@@ -1,3 +1,10 @@
+---
+title: Capability model
+description: Per-driver capability matrix (bind modes, batching, metadata, TLS) and the getCapabilities API. Read before branching on vendor support in application code.
+group: Core Concepts
+order: 20
+full: true
+---
 # Capability Model (P1)
 
 Per roadmap.md section 1 the capability discovery must be finalized

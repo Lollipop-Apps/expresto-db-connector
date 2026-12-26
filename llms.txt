@@ -1,0 +1,46 @@
+# expresto-db-connector
+
+> JDBC-style standardized relational database connector for Node.js: one stable execute contract on top of each vendor driver. Named binds with strictness checks before every roundtrip, unified error family, capability model, event hooks, batching, TLS. Adapters: Oracle (P2, reference), MariaDB (P3); PostgreSQL follows in P4. No vendor driver is ever hidden - vendorOptions pass through.
+
+- Package version: 0.0.0 - NOT yet published on npm; consume from the git repository until the first release
+- Install: `npm install github:Lollipop-Apps/expresto-db-connector` (until first npm release)
+- Requires: Node.js >= 20
+- Public API entry: `expresto-db-connector` (CJS + ESM, types included). The expresto plugin subpath is phase RP, see docs/expresto-plugin.md
+- Full docs in one file: [llms-full.txt](llms-full.txt) - every app-relevant page concatenated, ideal for a single context load
+- Working on this repo itself: start with [AGENTS.md](AGENTS.md)
+- Tests run green WITHOUT any database; integration suites skip cleanly until DBCONN_* env vars are set (docs/testing.md)
+
+## Documentation
+
+### Getting Started
+
+- [README](README.md): Project entry point - what the connector is, driver list, current status (P1 core + Oracle + MariaDB adapters), docs map. Read first.
+
+### Core Concepts
+
+- [Execute contract](docs/contract.md): The binding core contract - bind modes and named-bind rules, strictness checks before every roundtrip, unified error family and codes. Read before writing adapter or consumer code.
+- [Capability model](docs/capabilities.md): Per-driver capability matrix (bind modes, batching, metadata, TLS) and the getCapabilities API. Read before branching on vendor support in application code.
+- [Event hooks and vendorOptions](docs/events-and-vendor-options.md): before/after execute and error/warning event hooks plus the vendorOptions passthrough seam. Read for tracing, statistics or vendor escape hatches.
+
+### Adapters
+
+- [Oracle adapter (P2)](docs/adapters-oracle.md): Reference adapter on node-oracledb 26 - thin/thick modes, vendor pool, transactions, error and metadata mapping. Read when working on or against the Oracle adapter.
+- [MariaDB adapter (P3)](docs/adapters-mariadb.md): MariaDB adapter on the official mariadb driver - named-placeholder routing via execute/prepared, vendor pool, native batch, error and metadata mapping. Read when working on or against the MariaDB adapter.
+
+### expresto Integration
+
+- [expresto reference plugin](docs/expresto-plugin.md): Contract mapping that makes this package the showcase expresto plugin - subpath export, peerDependency rule, service/health/cleanup obligations, acceptance proofs. Read before touching plugin packaging or roadmap phase RP.
+
+### Testing
+
+- [Testing the connector](docs/testing.md): Unit plus per-driver integration suites, DBCONN_* environment configuration, clean-skip behavior. Read before running or extending tests.
+- [Test data model shop](docs/test-data-model.md): Shared three-dialect schema every integration suite runs DDL/DML against, chosen to expose vendor divergences. Read before adding test DDL/DML.
+- [DB test images](docs/db-test-images.md): Official images and standard-port expectations for the test instances behind the integration suites. Read when provisioning test targets; not needed for day-to-day coding (tests skip without targets).
+
+### Repository
+
+- [Roadmap](roadmap.md): Phased implementation plan (P0-P12 plus RP plugin phase) with per-phase acceptance criteria. Read before planning connector work or judging what is intentionally missing.
+
+## Optional (MCP, etc.)
+
+- None. All supported surface is documented in the pages above.

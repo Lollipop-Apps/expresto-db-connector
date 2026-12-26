@@ -1,3 +1,10 @@
+---
+title: expresto reference plugin
+description: Contract mapping that makes this package the showcase expresto plugin - subpath export, peerDependency rule, service/health/cleanup obligations, acceptance proofs. Read before touching plugin packaging or roadmap phase RP.
+group: expresto Integration
+order: 10
+full: true
+---
 # expresto reference plugin contract
 
 Goal (roadmap phase RP): `expresto-db-connector` must be the

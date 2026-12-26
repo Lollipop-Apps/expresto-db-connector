@@ -1,3 +1,10 @@
+---
+title: Execute contract
+description: The binding core contract - bind modes and named-bind rules, strictness checks before every roundtrip, unified error family and codes. Read before writing adapter or consumer code.
+group: Core Concepts
+order: 10
+full: true
+---
 # Execute Contract (P1 core)
 
 `roadmap.md` section 3 is the binding template. This document pins what

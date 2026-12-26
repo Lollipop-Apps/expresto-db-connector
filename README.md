@@ -23,3 +23,16 @@ Since every vendor offers its own driver implementation, this will serve as a un
 1. Oracle ([https://github.com/oracle/node-oracledb](https://github.com/oracle/node-oracledb))
 2. PostgreSQL ([https://node-postgres.com](https://node-postgres.com))
 3. MariaDB ([https://www.npmjs.com/package/mariadb](https://www.npmjs.com/package/mariadb))
+
+## Development & testing
+
+The implementation plan lives in [roadmap.md](roadmap.md); the package
+currently ships the P0 scaffolding (contract types, test harness, CI)
+without adapter code.
+
+`npm test` is green without any database: unit tests always run, and the
+per-driver integration suites (oracle, pg, mariadb) skip cleanly until a
+target is configured via `DBCONN_*` environment variables. See
+[docs/testing.md](docs/testing.md) for the full configuration reference
+and [docs/db-test-images.md](docs/db-test-images.md) for the test
+instances on the internal test host.

@@ -62,6 +62,36 @@ export { createConnection } from './connection.js';
 export { deriveBindType, normalizeBinds, requiresOutBinds } from './bind-normalize.js';
 export type { NormalizationWarning, NormalizedBinds } from './bind-normalize.js';
 
+// Oracle adapter (roadmap P2, reference implementation of the contract)
+export {
+  createOracleAdapter,
+  normalizeOracleMetaData,
+  oracleConnectString,
+} from './adapters/oracle.js';
+export type {
+  OracleAdapter,
+  OracleAdapterDeps,
+  OracleAdapterOptions,
+  OracleDriverClient,
+  OracleDriverConnection,
+  OracleDriverMode,
+  OracleDriverPool,
+  OracleDriverResult,
+  OracleExecuteManyOptions,
+  OracleExecuteManyResult,
+  OracleMetaDataEntry,
+  OraclePoolOptions,
+  OracleSecret,
+  OracleThickOptions,
+} from './adapters/oracle.js';
+export {
+  initThickMode,
+  mapOracleError,
+  oracleErrorCode,
+  ORACLE_SQLSTATE_CODES,
+  ORACLE_TO_CONTRACT_CODES,
+} from './adapters/oracle-errors.js';
+
 // Core lexer, shared with adapters (strictness now, pg translation in P4)
 export { maskSql, scanPlaceholders, scanSql } from './bind-scan.js';
 export type { PlaceholderScan, SqlToken } from './bind-scan.js';

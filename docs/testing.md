@@ -57,6 +57,19 @@ variables. A suite runs only when its target is **fully** configured.
 | `DBCONN_ORACLE_SERVICE` | yes (once host is set) | unset | Service name (e.g. `FREEPDB1`) |
 | `DBCONN_ORACLE_TLS` | no | `disable` | TLS mode (see below) |
 
+The Oracle suite (roadmap P2) runs the full contract in **thin mode**:
+named/positional binds, OUT/INOUT via `outBinds`, `executeMany` array
+DML including the `batchErrors` path, live error mapping with
+preserved vendor codes, pool/transaction visibility and metadata
+normalization (adapter behavior: [adapters-oracle.md](adapters-oracle.md)).
+The user needs `CREATE TABLE`/`CREATE PROCEDURE` privileges in its own
+schema; the suite owns and recycles only its `dbconn_p2_*` objects and
+is repeatable back-to-back on the same instance. Thick mode is
+validated at adapter creation but never exercised live here (the test
+hosts carry no Oracle Client libraries, by acceptance). Oracle instances
+are heavy (SGA up to 2 GB): never run heavy work parallel to this suite
+(see [db-test-images.md](db-test-images.md)).
+
 ### TLS modes
 
 Same libpq vocabulary as the connector's unified `TlsConfig` (roadmap
@@ -97,8 +110,9 @@ keep skipping, so partial target sets are fine during P2-P4 bring-up.
 
 ## Roadmap context
 
-P0 ships this harness skeleton (roadmap section 6, P0). The placeholder
-assertions in `tests/integration` are replaced by real contract tests as
-the adapters land: P2 (Oracle), P3 (MariaDB), P4 (PostgreSQL). The TLS
-acceptance fixtures (valid CA passes, wrong CA fails, wrong hostname
-fails) arrive with P8.
+P0 shipped the harness skeleton, P1 the vendor-neutral core, and P2 the
+Oracle adapter with its live contract suite (roadmap section 6, P2).
+The remaining placeholder assertions in `tests/integration` are
+replaced as the other adapters land: P3 (MariaDB), P4 (PostgreSQL). The
+TLS acceptance fixtures (valid CA passes, wrong CA fails, wrong
+hostname fails) arrive with P8.

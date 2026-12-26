@@ -53,8 +53,8 @@ table is the pinned mapping):
 | Case (roadmap 3.2) | Error code | `extraBinds` policy |
 |---|---|---|
 | placeholder without value | `unknown-placeholder` | no (hard error) |
-| bind key without placeholder | `missing-placeholder` | `ignore` drops silently |
-| too many positional values | `extra-bind-value` | `ignore` drops silently |
+| bind key without placeholder | `missing-placeholder` | `ignore` drops with warning event |
+| too many positional values | `extra-bind-value` | `ignore` drops with warning event |
 | named and positional mixed | `mixed-bind-modes` | no |
 | OUT/INOUT without capability | `unsupported-out-param` | no |
 

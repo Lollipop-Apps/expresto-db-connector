@@ -1,11 +1,17 @@
 /**
  * expresto-db-connector public entry point.
  *
- * P0 ships the contract skeleton only (type definitions per roadmap.md
- * sections 3 and 4, no runtime behavior). Implementations arrive with
- * P1 (core) and the vendor adapters P2-P4.
+ * P1 ships the vendor-neutral core: the execute contract with the full
+ * named-bind rules (roadmap 3.1), strictness checks before every
+ * roundtrip (3.2), the unified error family (3.4), the capability model
+ * finalized before the first adapter (section 1/P1), event hooks and the
+ * vendorOptions passthrough (section 4). Vendor adapters arrive in
+ * P2-P4; they implement DriverAdapter and nothing else.
  */
+
+// Contract types (roadmap 3, 4)
 export type {
+  AdapterExecuteRequest,
   BindDirection,
   BindSpec,
   BindValue,
@@ -16,9 +22,46 @@ export type {
   Connection,
   ConnectorContractErrorInfo,
   ConnectorErrorCode,
+  DriverAdapter,
   ExecuteOptions,
   ExtraBindsPolicy,
+  NormalizedBind,
+  ResolvedBindMode,
   ResultSet,
   TlsConfig,
   TlsMode,
+  Unsubscribe,
 } from './types.js';
+
+// Event-hook payloads (roadmap 4)
+export type {
+  AfterExecuteEvent,
+  BeforeExecuteEvent,
+  ConnectionEventName,
+  ConnectionEvents,
+  ConnectorWarningEvent,
+  ExecuteErrorEvent,
+} from './events.js';
+
+// Unified error model (roadmap 3.4, 4)
+export {
+  asConnectorError,
+  ConnectorContractError,
+  ConnectorError,
+  CONTRACT_ERROR_CODES,
+  isConnectorError,
+  VENDOR_ERROR_CODE,
+} from './errors.js';
+
+// Capability discovery (roadmap 1, P1)
+export { CAPABILITY_MATRIX, getCapabilities } from './capabilities.js';
+export type { DriverName } from './capabilities.js';
+
+// Core implementation (roadmap 4)
+export { createConnection } from './connection.js';
+export { deriveBindType, normalizeBinds, requiresOutBinds } from './bind-normalize.js';
+export type { NormalizationWarning, NormalizedBinds } from './bind-normalize.js';
+
+// Core lexer, shared with adapters (strictness now, pg translation in P4)
+export { maskSql, scanPlaceholders, scanSql } from './bind-scan.js';
+export type { PlaceholderScan, SqlToken } from './bind-scan.js';

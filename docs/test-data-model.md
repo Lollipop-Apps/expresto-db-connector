@@ -1,3 +1,10 @@
+---
+title: Test data model shop
+description: Shared three-dialect schema every integration suite runs DDL/DML against, chosen to expose vendor divergences. Read before adding test DDL/DML.
+group: Testing
+order: 20
+full: true
+---
 # Test data model: `shop`
 
 Every integration test that touches a real database (P2+ adapters, T1

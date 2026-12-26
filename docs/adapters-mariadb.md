@@ -1,3 +1,10 @@
+---
+title: MariaDB adapter (P3)
+description: MariaDB adapter on the official mariadb driver - named-placeholder routing via execute/prepared, vendor pool, native batch, error and metadata mapping. Read when working on or against the MariaDB adapter.
+group: Adapters
+order: 20
+full: true
+---
 # MariaDB-Adapter (roadmap P3)
 
 Der MariaDB-Adapter ist die dritte Implementierung des internen

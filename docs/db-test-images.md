@@ -1,3 +1,10 @@
+---
+title: DB test images
+description: Official images and standard-port expectations for the test instances behind the integration suites. Read when provisioning test targets; not needed for day-to-day coding (tests skip without targets).
+group: Testing
+order: 30
+full: false
+---
 # DB test images
 
 Integration tests run against real database instances on a dedicated

@@ -1,3 +1,10 @@
+---
+title: Oracle adapter (P2)
+description: Reference adapter on node-oracledb 26 - thin/thick modes, vendor pool, transactions, error and metadata mapping. Read when working on or against the Oracle adapter.
+group: Adapters
+order: 10
+full: true
+---
 # Oracle adapter (P2)
 
 The Oracle adapter is the reference implementation of the connector

@@ -125,3 +125,23 @@ export {
 // Core lexer, shared with adapters (strictness now, pg translation in P4)
 export { maskSql, scanPlaceholders, scanSql } from './bind-scan.js';
 export type { PlaceholderScan, SqlToken } from './bind-scan.js';
+
+// PostgreSQL adapter (roadmap P4): bind engine + prepared-statement cache
+export { createPgAdapter } from './adapters/pg.js';
+export type {
+  PgAdapter,
+  PgAdapterDeps,
+  PgAdapterOptions,
+  PgDriverClient,
+  PgDriverFactory,
+  PgDriverPool,
+  PgDriverResult,
+  PgExecuteManyOptions,
+  PgField,
+  PgPoolOptions,
+  PgQueryConfig,
+  PgSecret,
+} from './adapters/pg.js';
+export { buildPgValues, translatePgSql, translatedScanAgrees } from './adapters/pg-bind.js';
+export type { PgBindParam, PgTranslation } from './adapters/pg-bind.js';
+export { mapPgError, pgSqlState, PG_SQLSTATE_FAMILIES } from './adapters/pg-errors.js';

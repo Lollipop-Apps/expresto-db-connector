@@ -51,6 +51,7 @@
     "@eslint/js": "^10.0.1",
     "@types/node": "^26.6.12",
     "@types/oracledb": "^26.1.0",
+    "@types/pg": "^8.23.1",
     "eslint": "^10.17.0",
     "globals": "^17.15.1",
     "typescript": "^6.0.3",
@@ -59,6 +60,7 @@
   },
   "dependencies": {
     "mariadb": "^3.5.6",
-    "oracledb": "^26.2.0"
+    "oracledb": "^26.2.0",
+    "pg": "^8.23.1"
   }
 }

@@ -96,7 +96,9 @@ ten DDL/DML steps of the `shop` model
 ([test-data-model.md](test-data-model.md)) with identical assertions
 per driver, executed through the connector contract only (`:name`
 binds, the adapter-level `executeMany` seam, the unified error family;
-vendor SQL only inside the per-dialect DDL config). The lanes
+vendor SQL only inside the dialect resource
+[shop-dialects.json](../tests/integration/shop-dialects.json), whose
+shape a unit test guards). The lanes
 `shop.oracle.test.ts`, `shop.pg.test.ts` and `shop.mariadb.test.ts`
 resolve their targets with the same skip semantics as above; the pg
 and MariaDB lanes skip with a printed reason until the P3/P4 adapters

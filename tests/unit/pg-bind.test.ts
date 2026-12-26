@@ -4,14 +4,17 @@
  * exact output text and parameter slots; any mis-translation of a
  * placeholder is a red test here, without a database, forever.
  *
- * The corpus is adversarial on purpose (roadmap 3.3): quote-in-quote,
- * `E''` escapes, dollar quoting (plain, tagged, unterminated), `::type`
- * casts, `:=` assignments, array slices, `--`/nested `/* *\/` comments
- * carrying `:name` decoys (including the node-oracledb#1605 precedent:
- * apostrophe inside a comment), time/interval literals, JSON path
- * operators, double-quoted identifiers and literal-proximity colons.
- * The shared core scanner (`src/bind-scan.ts`) must keep every one of
- * these out of the placeholder reading.
+ * The case DATA lives in `pg-bind-golden.json` (structurally identical
+ * case literals in TS are a duplication trap; the shop-dialects.json
+ * precedent moved the same class of data out of TS). The corpus itself
+ * is adversarial on purpose (roadmap 3.3): quote-in-quote, `E''`
+ * escapes, dollar quoting (plain, tagged, unterminated), `::type` casts,
+ * `:=` assignments, array slices, `--`/nested `/* *\/` comments carrying
+ * `:name` decoys (including the node-oracledb#1605 precedent: apostrophe
+ * inside a comment), time/interval literals, JSON path operators,
+ * double-quoted identifiers and literal-proximity colons. The shared
+ * core scanner (`src/bind-scan.ts`) must keep every one of these out of
+ * the placeholder reading.
  */
 import { describe, expect, it } from 'vitest';
 import { isConnectorError } from '../../src/errors';
@@ -19,6 +22,7 @@ import { scanPlaceholders } from '../../src/bind-scan';
 import { buildPgValues, translatePgSql, translatedScanAgrees } from '../../src/adapters/pg-bind';
 import type { PgBindParam, PgTranslation } from '../../src/adapters/pg-bind';
 import type { NormalizedBind, ResolvedBindMode } from '../../src/types';
+import rawGolden from './pg-bind-golden.json';
 
 interface GoldenCase {
   name: string;
@@ -30,266 +34,59 @@ interface GoldenCase {
   wantParams: PgBindParam[];
 }
 
-const named = (name: string): PgBindParam => ({ name });
-const slot = (index: number): PgBindParam => ({ index });
+/**
+ * The JSON resource is data, not code: its shape is guarded here before
+ * any expectation runs (same pattern as tests/unit/shop-dialects.test.ts).
+ */
+const RAW_GOLDEN = rawGolden as unknown as readonly Record<string, unknown>[];
+const MODES: readonly string[] = ['named', 'positional', 'none'];
 
-const GOLDEN: readonly GoldenCase[] = [
-  // --- plain named translation -------------------------------------------------
-  {
-    name: 'single named placeholder',
-    sql: 'SELECT * FROM t WHERE id = :id',
-    mode: 'named',
-    wantSql: 'SELECT * FROM t WHERE id = $1',
-    wantParams: [named('id')],
-  },
-  {
-    name: 'repeated name reuses its slot',
-    sql: 'SELECT :a + :b + :a FROM t WHERE :b > 0',
-    mode: 'named',
-    wantSql: 'SELECT $1 + $2 + $1 FROM t WHERE $2 > 0',
-    wantParams: [named('a'), named('b')],
-  },
-  {
-    name: 'first-appearance order, not alphabetical',
-    sql: 'INSERT INTO t (b, a, b2) VALUES (:second, :first, :second)',
-    mode: 'named',
-    wantSql: 'INSERT INTO t (b, a, b2) VALUES ($1, $2, $1)',
-    wantParams: [named('second'), named('first')],
-  },
-  {
-    name: 'mode none passes through untouched',
-    sql: 'SELECT 1',
-    mode: 'none',
-    wantSql: 'SELECT 1',
-    wantParams: [],
-  },
+function validateRawCase(raw: Record<string, unknown>): GoldenCase {
+  const name = raw['name'];
+  const sql = raw['sql'];
+  const mode = raw['mode'];
+  const wantSql = raw['wantSql'];
+  const wantParams = raw['wantParams'];
+  if (typeof name !== 'string' || name === '') throw new Error('golden case needs a non-empty name');
+  if (typeof sql !== 'string' || typeof wantSql !== 'string') {
+    throw new Error(`golden case "${name}" needs sql and wantSql strings`);
+  }
+  if (typeof mode !== 'string' || !MODES.includes(mode)) {
+    throw new Error(`golden case "${name}" has an unknown mode`);
+  }
+  if (!Array.isArray(wantParams)) throw new Error(`golden case "${name}" needs a wantParams array`);
+  for (const param of wantParams as Record<string, unknown>[]) {
+    const hasName = typeof param['name'] === 'string';
+    const hasIndex = typeof param['index'] === 'number';
+    if (hasName === hasIndex) throw new Error(`golden case "${name}" has a malformed param slot`);
+  }
+  return { name, sql, mode: mode as ResolvedBindMode, wantSql, wantParams: wantParams as PgBindParam[] };
+}
 
-  // --- strings and quote-in-quote ----------------------------------------------
-  {
-    name: 'time literal string is skipped',
-    sql: "SELECT '12:30:00' AS t, :id AS i",
-    mode: 'named',
-    wantSql: "SELECT '12:30:00' AS t, $1 AS i",
-    wantParams: [named('id')],
-  },
-  {
-    name: 'quote-in-quote (doubled single quote) keeps decoy out',
-    sql: "SELECT * FROM t WHERE note = 'it''s :not_a_bind' AND id = :id",
-    mode: 'named',
-    wantSql: "SELECT * FROM t WHERE note = 'it''s :not_a_bind' AND id = $1",
-    wantParams: [named('id')],
-  },
-  {
-    name: "E'' string with escaped quote keeps decoy out",
-    sql: "SELECT E'esc\\'s :nope' AS s, :x AS x",
-    mode: 'named',
-    wantSql: "SELECT E'esc\\'s :nope' AS s, $1 AS x",
-    wantParams: [named('x')],
-  },
-  {
-    name: 'literal-proximity colon (colon + space + word in string)',
-    sql: "SELECT * FROM t WHERE label = 'user: alice' AND id = :id",
-    mode: 'named',
-    wantSql: "SELECT * FROM t WHERE label = 'user: alice' AND id = $1",
-    wantParams: [named('id')],
-  },
-  {
-    name: 'colon-only string is skipped',
-    sql: "SELECT CAST(1 AS text) || ':' || :x",
-    mode: 'named',
-    wantSql: "SELECT CAST(1 AS text) || ':' || $1",
-    wantParams: [named('x')],
-  },
-  {
-    name: 'empty string literal is skipped',
-    sql: "SELECT '' AS e, :x AS x",
-    mode: 'named',
-    wantSql: "SELECT '' AS e, $1 AS x",
-    wantParams: [named('x')],
-  },
-  {
-    name: 'documented escape reading: standard string ending in backslash',
-    // Inherently ambiguous across dialects (docs/contract.md); the escape
-    // reading wins, so the closing quote is consumed and the rest of the
-    // statement stays untouched. This test pins the documented choice.
-    sql: "WHERE s = 'a\\' AND t = :x",
-    mode: 'named',
-    wantSql: "WHERE s = 'a\\' AND t = :x",
-    wantParams: [],
-  },
-
-  // --- dollar quoting -------------------------------------------------------------
-  {
-    name: 'plain dollar-quoted block hides decoys',
-    sql: 'SELECT $$ body :nope here $$ AS doc, :id AS id',
-    mode: 'named',
-    wantSql: 'SELECT $$ body :nope here $$ AS doc, $1 AS id',
-    wantParams: [named('id')],
-  },
-  {
-    name: 'tagged dollar quoting with apostrophe and inner $$',
-    sql: "SELECT $tag$ don't $$ close? $tag$ AS doc, :id AS id",
-    mode: 'named',
-    wantSql: "SELECT $tag$ don't $$ close? $tag$ AS doc, $1 AS id",
-    wantParams: [named('id')],
-  },
-  {
-    name: 'dollar-quoted function body with assignment decoy',
-    sql: "DO $do$ BEGIN x := :nope; y := ':also_nope'; END $do$; SELECT :yes",
-    mode: 'named',
-    wantSql: "DO $do$ BEGIN x := :nope; y := ':also_nope'; END $do$; SELECT $1",
-    wantParams: [named('yes')],
-  },
-  {
-    name: 'unterminated dollar quote swallows the rest (no translation)',
-    sql: 'SELECT $$ :dangling',
-    mode: 'named',
-    wantSql: 'SELECT $$ :dangling',
-    wantParams: [],
-  },
-
-  // --- casts, assignments, slices ---------------------------------------------------
-  {
-    name: '::type cast right behind a name is preserved',
-    sql: 'SELECT :id::int8, :v::numeric(10,2)',
-    mode: 'named',
-    wantSql: 'SELECT $1::int8, $2::numeric(10,2)',
-    wantParams: [named('id'), named('v')],
-  },
-  {
-    name: 'cast operator without a name is untouched',
-    sql: 'SELECT val::text FROM t WHERE id = :id',
-    mode: 'named',
-    wantSql: 'SELECT val::text FROM t WHERE id = $1',
-    wantParams: [named('id')],
-  },
-  {
-    name: 'named-argument assignment := is not a placeholder',
-    sql: 'CALL p(a := :v)',
-    mode: 'named',
-    wantSql: 'CALL p(a := $1)',
-    wantParams: [named('v')],
-  },
-  {
-    name: 'array slice colon is not a placeholder',
-    sql: 'SELECT arr[1:2] FROM t WHERE id = :id',
-    mode: 'named',
-    wantSql: 'SELECT arr[1:2] FROM t WHERE id = $1',
-    wantParams: [named('id')],
-  },
-  {
-    name: 'JSON path operator # is not a comment',
-    sql: "SELECT data #> '{a}' FROM t WHERE id = :id",
-    mode: 'named',
-    wantSql: "SELECT data #> '{a}' FROM t WHERE id = $1",
-    wantParams: [named('id')],
-  },
-  {
-    name: 'JSON arrow with colon inside the key string',
-    sql: "SELECT data->'a:b' FROM t WHERE id = :id",
-    mode: 'named',
-    wantSql: "SELECT data->'a:b' FROM t WHERE id = $1",
-    wantParams: [named('id')],
-  },
-  {
-    name: 'time literal with cast before the real placeholder',
-    sql: "SELECT * FROM t WHERE t > '12:30:00'::time AND id = :id",
-    mode: 'named',
-    wantSql: "SELECT * FROM t WHERE t > '12:30:00'::time AND id = $1",
-    wantParams: [named('id')],
-  },
-
-  // --- comments carrying deceptions -------------------------------------------------
-  {
-    name: 'line comment decoy is skipped',
-    sql: '-- touch :fake here\nSELECT :real',
-    mode: 'named',
-    wantSql: '-- touch :fake here\nSELECT $1',
-    wantParams: [named('real')],
-  },
-  {
-    name: "apostrophe inside line comment must not open a string (node-oracledb#1605)",
-    sql: "-- don't do this :fake\nSELECT :real",
-    mode: 'named',
-    wantSql: "-- don't do this :fake\nSELECT $1",
-    wantParams: [named('real')],
-  },
-  {
-    name: 'nested block comment decoys are skipped',
-    sql: '/* outer :fake1 /* inner :fake2 */ still :fake3 */ SELECT :real',
-    mode: 'named',
-    wantSql: '/* outer :fake1 /* inner :fake2 */ still :fake3 */ SELECT $1',
-    wantParams: [named('real')],
-  },
-  {
-    name: 'block comment between two placeholders',
-    sql: 'SELECT :a /* :fake */ + :b',
-    mode: 'named',
-    wantSql: 'SELECT $1 /* :fake */ + $2',
-    wantParams: [named('a'), named('b')],
-  },
-  {
-    name: 'trailing line comment after placeholders',
-    sql: 'SELECT :a -- trailing :fake\nWHERE b = :b',
-    mode: 'named',
-    wantSql: 'SELECT $1 -- trailing :fake\nWHERE b = $2',
-    wantParams: [named('a'), named('b')],
-  },
-
-  // --- identifiers -------------------------------------------------------------------
-  {
-    name: 'double-quoted identifier with colon inside is untouched',
-    sql: 'SELECT "weird:name" FROM t WHERE "col x" = :v',
-    mode: 'named',
-    wantSql: 'SELECT "weird:name" FROM t WHERE "col x" = $1',
-    wantParams: [named('v')],
-  },
-  {
-    name: 'double-quoted identifier with doubled quote and colon',
-    sql: 'SELECT "a""b:c" AS c, :x AS x',
-    mode: 'named',
-    wantSql: 'SELECT "a""b:c" AS c, $1 AS x',
-    wantParams: [named('x')],
-  },
-
-  // --- positional modes ----------------------------------------------------------------
-  {
-    name: 'unnamed ? placeholders become $1..$k in appearance order',
-    sql: 'INSERT INTO t VALUES (?, ?, ?)',
-    mode: 'positional',
-    wantSql: 'INSERT INTO t VALUES ($1, $2, $3)',
-    wantParams: [slot(0), slot(1), slot(2)],
-  },
-  {
-    name: 'numeric :n keeps its slot',
-    sql: 'SELECT :2, :1',
-    mode: 'positional',
-    wantSql: 'SELECT $2, $1',
-    wantParams: [slot(0), slot(1)],
-  },
-  {
-    name: 'native $n spelling passes through',
-    sql: 'SELECT $2, $1',
-    mode: 'positional',
-    wantSql: 'SELECT $2, $1',
-    wantParams: [slot(0), slot(1)],
-  },
-
-  // --- combined deception soup ---------------------------------------------------------
-  {
-    name: 'combined: comment, string, cast and repeat in one statement',
-    sql:
-      "UPDATE t SET v = :v::numeric(10,2) -- don't :fake it\n" +
-      "WHERE tag = 'a:b' AND (id = :id OR parent = :id) /* :fake2 */",
-    mode: 'named',
-    wantSql:
-      "UPDATE t SET v = $1::numeric(10,2) -- don't :fake it\n" +
-      "WHERE tag = 'a:b' AND (id = $2 OR parent = $2) /* :fake2 */",
-    wantParams: [named('v'), named('id')],
-  },
-];
+const GOLDEN: readonly GoldenCase[] = RAW_GOLDEN.map(validateRawCase);
 
 describe('pg bind translation: golden corpus (permanent CI gate, roadmap 3.3)', () => {
+  it('corpus resource is well-formed and covers the adversarial classes', () => {
+    expect(GOLDEN.length).toBeGreaterThanOrEqual(30);
+    const names = GOLDEN.map((c) => c.name);
+    expect(new Set(names).size).toBe(names.length); // unique case names
+    // every mode is exercised, and the documented deception classes are in
+    const classes = [
+      'quote-in-quote',
+      'dollar',
+      '::type cast',
+      ':=',
+      'array slice',
+      'line comment',
+      'block comment',
+      '1605',
+      'backslash',
+    ];
+    for (const needle of classes) {
+      expect(names.some((n) => n.toLowerCase().includes(needle.toLowerCase())), needle).toBe(true);
+    }
+  });
+
   for (const testCase of GOLDEN) {
     it(testCase.name, () => {
       const translation = translatePgSql(testCase.sql, testCase.mode);

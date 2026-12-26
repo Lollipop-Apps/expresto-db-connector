@@ -101,8 +101,8 @@ vendor SQL only inside the dialect resource
 shape a unit test guards). The lanes
 `shop.oracle.test.ts`, `shop.pg.test.ts` and `shop.mariadb.test.ts`
 resolve their targets with the same skip semantics as above; the pg
-and MariaDB lanes skip with a printed reason until the P3/P4 adapters
-land. The Oracle lane is the mandatory one: it must be green twice
+lane skips with a printed reason until the P4 adapter lands. The Oracle
+and MariaDB lanes are the mandatory ones: each must be green twice
 back-to-back on the same instance (repeat property). The corpus owns
 only the four model tables and recycles them in `beforeAll`/`afterAll`,
 so runs are repeatable and collide with nothing else in the schema.
@@ -128,9 +128,9 @@ keep skipping, so partial target sets are fine during P2-P4 bring-up.
 
 ## Roadmap context
 
-P0 shipped the harness skeleton, P1 the vendor-neutral core, and P2 the
-Oracle adapter with its live contract suite (roadmap section 6, P2).
-The remaining placeholder assertions in `tests/integration` are
-replaced as the other adapters land: P3 (MariaDB), P4 (PostgreSQL). The
-TLS acceptance fixtures (valid CA passes, wrong CA fails, wrong
-hostname fails) arrive with P8.
+P0 shipped the harness skeleton, P1 the vendor-neutral core, P2 the
+Oracle adapter and P3 the MariaDB adapter, each with its live contract
+suite (roadmap section 6). The remaining placeholder assertions in
+`tests/integration` are replaced as the other adapters land: P4
+(PostgreSQL). The TLS acceptance fixtures (valid CA passes, wrong CA
+fails, wrong hostname fails) arrive with P8.

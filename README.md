@@ -36,8 +36,11 @@ the unified error family, the capability model and event hooks -
 plus the P2 **Oracle adapter** as the reference implementation of the
 contract: node-oracledb thin by default, thick as a validated option,
 vendor pool, transaction primitives and error/metadata mapping
-([docs/adapters-oracle.md](docs/adapters-oracle.md)). MariaDB and
-PostgreSQL adapters follow in P3/P4. No database is required for any
+([docs/adapters-oracle.md](docs/adapters-oracle.md)), and the P3
+**MariaDB adapter**: native named placeholders over the mandatory
+`execute()`/prepared routing, vendor pool, native batch and
+error/metadata mapping ([docs/adapters-mariadb.md](docs/adapters-mariadb.md)).
+The PostgreSQL adapter follows in P4. No database is required for any
 test.
 
 `npm test` is green without any database: unit tests always run, and the

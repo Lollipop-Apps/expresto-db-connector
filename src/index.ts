@@ -92,6 +92,36 @@ export {
   ORACLE_TO_CONTRACT_CODES,
 } from './adapters/oracle-errors.js';
 
+// MariaDB adapter (roadmap P3, roadmap 3.3: native named binds over
+// mandatory execute()/prepared routing)
+export {
+  createMariaDbAdapter,
+  mariadbColumnTypeName,
+  mariadbSslOptions,
+  normalizeMariaDbMetaData,
+  rewritePositionalPlaceholders,
+} from './adapters/mariadb.js';
+export type {
+  MariaDbAdapter,
+  MariaDbAdapterDeps,
+  MariaDbAdapterOptions,
+  MariaDbBatchCommand,
+  MariaDbColumn,
+  MariaDbDriverClient,
+  MariaDbDriverConnection,
+  MariaDbDriverPool,
+  MariaDbDriverResult,
+  MariaDbExecuteManyOptions,
+  MariaDbExecuteManyResult,
+  MariaDbPoolOptions,
+  MariaDbSecret,
+} from './adapters/mariadb.js';
+export {
+  mapMariaDbError,
+  mariadbErrorCode,
+  MARIADB_TO_CONTRACT_CODES,
+} from './adapters/mariadb-errors.js';
+
 // Core lexer, shared with adapters (strictness now, pg translation in P4)
 export { maskSql, scanPlaceholders, scanSql } from './bind-scan.js';
 export type { PlaceholderScan, SqlToken } from './bind-scan.js';

@@ -89,6 +89,22 @@ object, not a live connection.
 - **Invalid values** (port outside 1-65535, unknown TLS mode): hard
   error naming the offending variable.
 
+## Shop corpus lanes (roadmap T1)
+
+The v1 release gate lives in `tests/integration/shop-corpus.ts`: the
+ten DDL/DML steps of the `shop` model
+([test-data-model.md](test-data-model.md)) with identical assertions
+per driver, executed through the connector contract only (`:name`
+binds, the adapter-level `executeMany` seam, the unified error family;
+vendor SQL only inside the per-dialect DDL config). The lanes
+`shop.oracle.test.ts`, `shop.pg.test.ts` and `shop.mariadb.test.ts`
+resolve their targets with the same skip semantics as above; the pg
+and MariaDB lanes skip with a printed reason until the P3/P4 adapters
+land. The Oracle lane is the mandatory one: it must be green twice
+back-to-back on the same instance (repeat property). The corpus owns
+only the four model tables and recycles them in `beforeAll`/`afterAll`,
+so runs are repeatable and collide with nothing else in the schema.
+
 ## Running against the test host
 
 Instances are managed per [db-test-images.md](db-test-images.md)

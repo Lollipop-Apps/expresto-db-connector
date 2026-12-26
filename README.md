@@ -27,13 +27,18 @@ Since every vendor offers its own driver implementation, this will serve as a un
 ## Development & testing
 
 The implementation plan lives in [roadmap.md](roadmap.md). The package
-currently ships the P1 core: the vendor-neutral execute contract with
+currently ships the P1 core (the vendor-neutral execute contract with
 the full named-bind rules, strictness checks before every roundtrip,
-the unified error family, the capability model and event hooks
-([docs/contract.md](docs/contract.md),
+the unified error family, the capability model and event hooks -
+[docs/contract.md](docs/contract.md),
 [docs/capabilities.md](docs/capabilities.md),
-[docs/events-and-vendor-options.md](docs/events-and-vendor-options.md)).
-No vendor adapter code yet (P2-P4), no database required for any test.
+[docs/events-and-vendor-options.md](docs/events-and-vendor-options.md))
+plus the P2 **Oracle adapter** as the reference implementation of the
+contract: node-oracledb thin by default, thick as a validated option,
+vendor pool, transaction primitives and error/metadata mapping
+([docs/adapters-oracle.md](docs/adapters-oracle.md)). MariaDB and
+PostgreSQL adapters follow in P3/P4. No database is required for any
+test.
 
 `npm test` is green without any database: unit tests always run, and the
 per-driver integration suites (oracle, pg, mariadb) skip cleanly until a

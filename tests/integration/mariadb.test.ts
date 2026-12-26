@@ -156,13 +156,20 @@ describe.skipIf(target === undefined)('integration: mariadb', () => {
 
   it('TLS mode from the target is effective on the wire (criterion 6)', async () => {
     const t = requireTarget();
-    const result = await conn.execute('SELECT @@ssl_cipher AS cipher');
-    const cipher = (result.rows?.[0] as { cipher: string | null } | undefined)?.cipher;
+    // The session status variable Ssl_cipher is the cipher negotiated on
+    // THIS connection ('' when the session is plaintext). The system
+    // variable @@ssl_cipher is only the server's global list of allowed
+    // ciphers (NULL by default) and says nothing about this session, so
+    // it cannot prove the mode on the wire (review B1).
+    const status = await conn.execute("SHOW SESSION STATUS LIKE 'Ssl_cipher'");
+    const row = status.rows?.[0] as { Variable_name: string; Value: string } | undefined;
+    expect(row?.Variable_name).toBe('Ssl_cipher');
+    const cipher = row?.Value;
     if (t.tls === 'disable') {
-      expect(cipher).toBeFalsy(); // plaintext session, exactly as configured
+      expect(cipher).toBe(''); // plaintext session, exactly as configured
     } else {
       expect(typeof cipher).toBe('string');
-      expect((cipher as string).length).toBeGreaterThan(0); // TLS active
+      expect((cipher as string).length).toBeGreaterThan(0); // TLS active on this session
     }
   });
 

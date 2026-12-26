@@ -105,8 +105,11 @@ symbolisches `code`, dann Regex-Fallback über die Nachricht; die
 SQLSTATE liefert der Treiber echt (keine Oracle-Synthese nötig).
 Contract-Verletzungen, die der Vendor selbst meldet, mappen auf die
 fünf Contract-Codes (`45017` → `unknown-placeholder`); alles andere
-wird `vendor-error` mit erhaltenem `vendorCode` (als Ziffern-String,
-z. B. `'1062'`) und `sqlState`, `cause` zeigt auf das Original.
+wird `vendor-error` mit erhaltenem `vendorCode` und `sqlState`, `cause`
+zeigt auf das Original. Serverfehler tragen den `vendorCode` als
+Ziffern-String (z. B. `'1062'`); treiberseitige Fehler ohne errno tragen
+den symbolischen Code des Treibers (z. B. `ER_GET_CONNECTION_TIMEOUT`
+beim Pool-Acquire-Timeout).
 
 Vermessene Familien gegen die 12.3-Instanz (prepared **und** Text-Protokoll
 identisch gemessen):
@@ -178,8 +181,12 @@ Treiber unverändert an Node-`tls.connect` durchreicht:
 MariaDB ≥ 11.4.1 den Zero-Config-Fingerprint-Handshake, um das
 selbstsignierte Serverzertifikat trotzdem zu verifizieren -
 Schlüsseldateien liefert P8 (Security-Gate) nach; bis dahin prüft die
-Live-Suite, dass der gewählte Modus auf dem Socket ankommt
-(`SELECT @@ssl_cipher`).
+Live-Suite, dass der gewählte Modus auf dem Socket ankommt, und zwar
+über den Sitzungsstatus `Ssl_cipher` (`SHOW SESSION STATUS LIKE
+'Ssl_cipher'`): unter `disable` leer, unter `require` der verhandelte
+Cipher. Die Systemvariable `@@ssl_cipher` ist nur die global erlaubte
+Cipher-Liste des Servers (Default NULL) und sagt über die einzelne
+Sitzung nichts aus.
 
 Pool-Mapping: `pool.min` → `minimumIdle`, `pool.max` →
 `connectionLimit` (Default 4, wie beim Oracle-Adapter),

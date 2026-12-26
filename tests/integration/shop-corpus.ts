@@ -27,11 +27,13 @@
  * Row shape is vendor passthrough until P7: Oracle returns arrays,
  * pg/MariaDB will return objects keyed in select order. `columnValues`
  * normalizes both readings; P7 will settle the canonical shape.
+ *
+ * Shared guards (error-family capture, drop-tolerant DDL) live once in
+ * tests/harness/live-suite.ts, used by the P2 adapter suite as well.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { isConnectorError } from '../../src/errors';
-import type { ConnectorError } from '../../src/errors';
+import { captureError, tryExecute } from '../harness/live-suite';
 import type { Bindings, Connection, ResultSet } from '../../src/types';
 
 export type ShopDriver = 'oracle' | 'pg' | 'mariadb';
@@ -278,6 +280,12 @@ async function toBytes(value: unknown): Promise<Buffer> {
   throw new TypeError(`[shop-corpus] cannot materialize binary column of type ${typeof value}`);
 }
 
+/** INSERT statements reused across steps 2/4/6/7 (single spelling). */
+const INSERT_CUSTOMER_SQL =
+  'INSERT INTO customers (name, email, credit_limit, active) VALUES (:name, :email, :credit, :active)';
+const INSERT_ITEM_SQL =
+  'INSERT INTO order_items (order_id, position, product_name, qty, unit_price, amount) VALUES (:order_id, :position, :product_name, :qty, :unit_price, :amount)';
+
 /**
  * Register the ten corpus steps of docs/test-data-model.md against the
  * current vitest suite. Called from inside a per-driver `describe`; the
@@ -294,16 +302,6 @@ export function registerShopCorpus(driver: ShopDriver, makeContext: () => ShopCo
   const expectedTotals = new Map<string, number>(); // order_no -> cents
   let adaItems = 0;
 
-  /** Execute DDL tolerating "object does not exist" (drop-before-create). */
-  async function tryExecute(sql: string): Promise<void> {
-    try {
-      await ctx.conn.execute(sql);
-    } catch (error) {
-      const code = isConnectorError(error) ? error.vendorCode : undefined;
-      if (code === undefined || !dialect.missingObject.includes(code)) throw error;
-    }
-  }
-
   async function scalar(sql: string, binds?: Bindings): Promise<unknown> {
     const result = await ctx.conn.execute(sql, binds);
     const row = result.rows?.[0];
@@ -314,21 +312,47 @@ export function registerShopCorpus(driver: ShopDriver, makeContext: () => ShopCo
     return Number(await scalar(sql, binds));
   }
 
-  async function captureError(action: () => Promise<unknown>): Promise<ConnectorError> {
-    try {
-      await action();
-    } catch (error) {
-      expect(isConnectorError(error), 'raw vendor error must never cross the boundary').toBe(
-        true,
-      );
-      return error as ConnectorError;
-    }
-    throw new Error('expected the action to fail, but it resolved');
+  /** COUNT(*) of orders rows for one order_no (steps 6a, 6b). */
+  function orderCount(orderNo: string): Promise<number> {
+    return count('SELECT COUNT(*) FROM orders WHERE order_no = :no', { no: orderNo });
+  }
+
+  /** COUNT(*) of order_items rows for one order (steps 4, 6a, 8). */
+  function itemCount(orderId: number | undefined): Promise<number> {
+    return count('SELECT COUNT(*) FROM order_items WHERE order_id = :id', { id: orderId });
+  }
+
+  /** Steps 6a/6b share the shape: an insert + delete held in one
+   * autoCommit:false transaction, ended by the lane's tx primitive. */
+  async function probeHeldTx(
+    orderNo: string,
+    probe: { name: string; email: string; credit: number },
+  ): Promise<void> {
+    await ctx.conn.execute(
+      INSERT_CUSTOMER_SQL,
+      { name: probe.name, email: probe.email, credit: probe.credit, active: 1 },
+      { autoCommit: false },
+    );
+    await ctx.conn.execute('DELETE FROM orders WHERE order_no = :no', { no: orderNo }, {
+      autoCommit: false,
+    });
+  }
+
+  /** Steps 7a-7c share the shape: a violating action must surface as a
+   * vendor-error ConnectorError whose preserved code belongs to the family. */
+  async function expectViolation(
+    codes: readonly string[],
+    action: () => Promise<unknown>,
+  ): Promise<void> {
+    const error = await captureError(action);
+    expect(error.code).toBe('vendor-error');
+    expect(codes).toContain(error.vendorCode);
+    expect(error.cause).toBeInstanceOf(Error);
   }
 
   async function dropAll(): Promise<void> {
     for (const sql of dialect.drops) {
-      await tryExecute(sql);
+      await tryExecute(ctx.conn, sql, dialect.missingObject);
     }
     await ctx.commitTx();
   }
@@ -373,15 +397,12 @@ export function registerShopCorpus(driver: ShopDriver, makeContext: () => ShopCo
       { name: 'Alan Turing', email: 'alan@shop.test', credit: null, active: 1 },
     ];
     for (const customer of customers) {
-      const insert = await ctx.conn.execute(
-        'INSERT INTO customers (name, email, credit_limit, active) VALUES (:name, :email, :credit, :active)',
-        {
-          name: customer.name,
-          email: customer.email,
-          credit: customer.credit,
-          active: customer.active,
-        },
-      );
+      const insert = await ctx.conn.execute(INSERT_CUSTOMER_SQL, {
+        name: customer.name,
+        email: customer.email,
+        credit: customer.credit,
+        active: customer.active,
+      });
       expect(insert.rowCount).toBe(1);
     }
     for (const customer of customers) {
@@ -440,19 +461,13 @@ export function registerShopCorpus(driver: ShopDriver, makeContext: () => ShopCo
         amount,
       });
     }
-    const batch = await ctx.batch(
-      'INSERT INTO order_items (order_id, position, product_name, qty, unit_price, amount) VALUES (:order_id, :position, :product_name, :qty, :unit_price, :amount)',
-      rows,
-    );
+    const batch = await ctx.batch(INSERT_ITEM_SQL, rows);
     expect(batch.rowCount).toBe(10); // scalar rowsAffected unless per-row mode
     if (Array.isArray(batch.dmlRowCounts)) {
       expect(batch.dmlRowCounts.reduce((sum: number, n: number) => sum + n, 0)).toBe(10);
     }
     expect(await count('SELECT COUNT(*) FROM order_items')).toBe(10);
-    adaItems = await count(
-      'SELECT COUNT(*) FROM order_items WHERE order_id = :id',
-      { id: orderIds.get(`ORD-${customerIds.get('ada@shop.test')}`) },
-    );
+    adaItems = await itemCount(orderIds.get(`ORD-${customerIds.get('ada@shop.test')}`));
     expect(adaItems).toBeGreaterThan(0);
   });
 
@@ -471,88 +486,57 @@ export function registerShopCorpus(driver: ShopDriver, makeContext: () => ShopCo
 
   it('step 6a: rollback of insert + delete leaves the model unchanged', async () => {
     const adaNo = `ORD-${customerIds.get('ada@shop.test')}`;
-    await ctx.conn.execute(
-      'INSERT INTO customers (name, email, credit_limit, active) VALUES (:name, :email, :credit, :active)',
-      { name: 'Rollback Probe', email: 'rollback@shop.test', credit: 1, active: 1 },
-      { autoCommit: false },
-    );
-    await ctx.conn.execute('DELETE FROM orders WHERE order_no = :no', { no: adaNo }, {
-      autoCommit: false,
-    });
+    await probeHeldTx(adaNo, { name: 'Rollback Probe', email: 'rollback@shop.test', credit: 1 });
     await ctx.rollbackTx();
     expect(await count("SELECT COUNT(*) FROM customers WHERE email = 'rollback@shop.test'")).toBe(0);
-    expect(await count('SELECT COUNT(*) FROM orders WHERE order_no = :no', { no: adaNo })).toBe(1);
+    expect(await orderCount(adaNo)).toBe(1);
     // the cascaded items came back with the rolled-back delete
-    expect(
-      await count('SELECT COUNT(*) FROM order_items WHERE order_id = :id', {
-        id: orderIds.get(adaNo),
-      }),
-    ).toBe(adaItems);
+    expect(await itemCount(orderIds.get(adaNo))).toBe(adaItems);
   });
 
   it('step 6b: commit of insert + delete persists both changes', async () => {
     const graceNo = `ORD-${customerIds.get('grace@shop.test')}`;
-    await ctx.conn.execute(
-      'INSERT INTO customers (name, email, credit_limit, active) VALUES (:name, :email, :credit, :active)',
-      { name: 'Commit Probe', email: 'commit@shop.test', credit: 2, active: 1 },
-      { autoCommit: false },
-    );
-    await ctx.conn.execute('DELETE FROM orders WHERE order_no = :no', { no: graceNo }, {
-      autoCommit: false,
-    });
+    await probeHeldTx(graceNo, { name: 'Commit Probe', email: 'commit@shop.test', credit: 2 });
     await ctx.commitTx();
     expect(await count("SELECT COUNT(*) FROM customers WHERE email = 'commit@shop.test'")).toBe(1);
-    expect(await count('SELECT COUNT(*) FROM orders WHERE order_no = :no', { no: graceNo })).toBe(0);
+    expect(await orderCount(graceNo)).toBe(0);
   });
 
   it('step 7a: duplicate email raises the unique-violation family with the vendor code', async () => {
-    const error = await captureError(() =>
-      ctx.conn.execute(
-        'INSERT INTO customers (name, email, credit_limit, active) VALUES (:name, :email, :credit, :active)',
-        { name: 'Ada Duplicate', email: 'ada@shop.test', credit: 0, active: 1 },
-      ),
+    await expectViolation(dialect.codes.unique, () =>
+      ctx.conn.execute(INSERT_CUSTOMER_SQL, {
+        name: 'Ada Duplicate',
+        email: 'ada@shop.test',
+        credit: 0,
+        active: 1,
+      }),
     );
-    expect(error.code).toBe('vendor-error');
-    expect(dialect.codes.unique).toContain(error.vendorCode);
-    expect(error.cause).toBeInstanceOf(Error);
   });
 
   it('step 7b: qty = 0 raises the check-violation family with the vendor code', async () => {
-    const error = await captureError(() =>
-      ctx.conn.execute(
-        'INSERT INTO order_items (order_id, position, product_name, qty, unit_price, amount) VALUES (:order_id, :position, :product_name, :qty, :unit_price, :amount)',
-        {
-          order_id: orderIds.get(`ORD-${customerIds.get('ada@shop.test')}`) as number,
-          position: 90,
-          product_name: 'zero-qty',
-          qty: 0,
-          unit_price: 1,
-          amount: 0,
-        },
-      ),
+    await expectViolation(dialect.codes.check, () =>
+      ctx.conn.execute(INSERT_ITEM_SQL, {
+        order_id: orderIds.get(`ORD-${customerIds.get('ada@shop.test')}`) as number,
+        position: 90,
+        product_name: 'zero-qty',
+        qty: 0,
+        unit_price: 1,
+        amount: 0,
+      }),
     );
-    expect(error.code).toBe('vendor-error');
-    expect(dialect.codes.check).toContain(error.vendorCode);
-    expect(error.cause).toBeInstanceOf(Error);
   });
 
   it('step 7c: FK-orphan order_item raises the FK-violation family with the vendor code', async () => {
-    const error = await captureError(() =>
-      ctx.conn.execute(
-        'INSERT INTO order_items (order_id, position, product_name, qty, unit_price, amount) VALUES (:order_id, :position, :product_name, :qty, :unit_price, :amount)',
-        {
-          order_id: 999999999,
-          position: 1,
-          product_name: 'orphan',
-          qty: 1,
-          unit_price: 1,
-          amount: 1,
-        },
-      ),
+    await expectViolation(dialect.codes.fk, () =>
+      ctx.conn.execute(INSERT_ITEM_SQL, {
+        order_id: 999999999,
+        position: 1,
+        product_name: 'orphan',
+        qty: 1,
+        unit_price: 1,
+        amount: 1,
+      }),
     );
-    expect(error.code).toBe('vendor-error');
-    expect(dialect.codes.fk).toContain(error.vendorCode);
-    expect(error.cause).toBeInstanceOf(Error);
   });
 
   it('step 8: deleting a customer cascades its orders and order_items away', async () => {
@@ -565,11 +549,7 @@ export function registerShopCorpus(driver: ShopDriver, makeContext: () => ShopCo
     expect(await count('SELECT COUNT(*) FROM orders WHERE customer_id = :id', { id: adaId })).toBe(
       0,
     );
-    expect(
-      await count('SELECT COUNT(*) FROM order_items WHERE order_id = :id', {
-        id: orderIds.get(adaNo),
-      }),
-    ).toBe(0);
+    expect(await itemCount(orderIds.get(adaNo))).toBe(0);
   });
 
   it('step 9: 4 KB binary round-trip is byte-exact and the checksum matches', async () => {

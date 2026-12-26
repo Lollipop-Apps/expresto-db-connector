@@ -20,6 +20,7 @@ import { isConnectorError } from '../../src/errors';
 import type { ConnectorError } from '../../src/errors';
 import type { Connection } from '../../src/types';
 import { resolveTarget } from '../harness/config';
+import { captureError, tryExecute } from '../harness/live-suite';
 
 const { target, skipReason } = resolveTarget('oracle');
 
@@ -32,19 +33,15 @@ const TABLE = 'dbconn_p2_probe';
 const META = 'dbconn_p2_meta';
 const PROC = 'dbconn_p2_testproc';
 
+/** Oracle codes meaning "object does not exist" for drop-before-create. */
+const MISSING_CODES = ['ORA-00942', 'ORA-04043'];
+
 describe.skipIf(target === undefined)('integration: oracle (thin mode)', () => {
   let adapter: OracleAdapter;
   let conn: Connection;
 
-  /** Execute DDL tolerating "object does not exist" (drop-before-create). */
-  async function tryExecute(sql: string): Promise<void> {
-    try {
-      await conn.execute(sql);
-    } catch (error) {
-      const code = isConnectorError(error) ? error.vendorCode : undefined;
-      if (code !== 'ORA-00942' && code !== 'ORA-04043') throw error;
-    }
-  }
+  /** Drop-tolerant DDL on this suite's connection (shared harness guard). */
+  const dropTolerant = (sql: string): Promise<void> => tryExecute(conn, sql, MISSING_CODES);
 
   async function countRows(id: number): Promise<number> {
     const result = await conn.execute(
@@ -52,16 +49,6 @@ describe.skipIf(target === undefined)('integration: oracle (thin mode)', () => {
       { id },
     );
     return Number((result.rows?.[0] as unknown[])[0]);
-  }
-
-  async function captureError(action: () => Promise<unknown>): Promise<ConnectorError> {
-    try {
-      await action();
-    } catch (error) {
-      expect(isConnectorError(error), 'raw vendor error must never cross the boundary').toBe(true);
-      return error as ConnectorError;
-    }
-    throw new Error('expected the action to fail, but it resolved');
   }
 
   beforeAll(async () => {
@@ -78,9 +65,9 @@ describe.skipIf(target === undefined)('integration: oracle (thin mode)', () => {
       pool: { min: 1, max: 4 },
     });
     conn = createConnection(adapter);
-    await tryExecute(`DROP TABLE ${TABLE}`);
-    await tryExecute(`DROP TABLE ${META}`);
-    await tryExecute(`DROP PROCEDURE ${PROC}`);
+    await dropTolerant(`DROP TABLE ${TABLE}`);
+    await dropTolerant(`DROP TABLE ${META}`);
+    await dropTolerant(`DROP PROCEDURE ${PROC}`);
     await conn.execute(
       `CREATE TABLE ${TABLE} (id NUMBER(6) NOT NULL CONSTRAINT ${TABLE}_pk PRIMARY KEY, name VARCHAR2(50))`,
     );
@@ -95,9 +82,9 @@ describe.skipIf(target === undefined)('integration: oracle (thin mode)', () => {
   afterAll(async () => {
     if (adapter === undefined) return;
     try {
-      await tryExecute(`DROP TABLE ${TABLE}`);
-      await tryExecute(`DROP TABLE ${META}`);
-      await tryExecute(`DROP PROCEDURE ${PROC}`);
+      await dropTolerant(`DROP TABLE ${TABLE}`);
+      await dropTolerant(`DROP TABLE ${META}`);
+      await dropTolerant(`DROP PROCEDURE ${PROC}`);
     } finally {
       await adapter.close();
     }

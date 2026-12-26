@@ -625,6 +625,29 @@ describe('pg adapter: executeMany loop (batch seam until P6)', () => {
     await adapter.close();
   });
 
+  it('wraps a BEGIN failure on the autocommit path and releases the client (P4R N5)', async () => {
+    const { adapter, pool } = makeAdapter();
+    const client = new FakeClient();
+    pool.pushClient(client);
+    // A dead idle client handed out by the pool dies exactly at BEGIN.
+    client.behavior = (config) => {
+      if (config.text === 'BEGIN') {
+        throw Object.assign(new Error('Connection terminated unexpectedly'), { code: '57P01' });
+      }
+      return { rows: [], rowCount: 1 };
+    };
+    const error = (await adapter
+      .executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }])
+      .catch((caught: unknown) => caught)) as { code: string; vendorCode: string; cause: unknown };
+    expect(isConnectorError(error)).toBe(true);
+    expect(error.code).toBe('vendor-error');
+    expect(error.vendorCode).toBe('57P01');
+    expect(error.cause).toBeInstanceOf(Error);
+    expect(client.released).toBe(true);
+    expect(adapter.connectionsInUse()).toBe(0);
+    await adapter.close();
+  });
+
   it('empty rows means no roundtrip (JDBC parity)', async () => {
     const { adapter, pool } = makeAdapter();
     const result = await adapter.executeMany('INSERT INTO t VALUES (:a)', []);

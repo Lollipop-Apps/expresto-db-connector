@@ -14,10 +14,13 @@
  *   server-side) and is dropped when the client ends or errors, so
  *   nothing leaks over a connection close,
  * - statements inside a held `autoCommit: false` transaction are NOT
- *   prepared: a Parse inside a transaction that later rolls back
- *   disappears server-side with it, and re-binding a vanished statement
- *   would fail 26000. Autocommit (the contract default) is the prepared
- *   path (docs/adapters-postgres.md),
+ *   prepared: cache entries whose fate would depend on the transaction
+ *   outcome stay out of the cache deliberately - a conservative choice,
+ *   not a vendor requirement (measured 2026-12-26: pg's protocol-level
+ *   named statements survive a rollback; only the SQL `PREPARE`
+ *   command is transactional, and this adapter never sends it).
+ *   Autocommit (the contract default) is the prepared path
+ *   (docs/adapters-postgres.md),
  * - transactions follow the client-scoped rule (roadmap matrix row 2):
  *   BEGIN on first `autoCommit: false` execution, one pooled client held
  *   across the transaction, COMMIT/ROLLBACK via the adapter primitives,
@@ -357,9 +360,12 @@ class PgAdapterImpl implements PgAdapter {
 
     const held = !autoCommit;
     const client = held ? await this.acquireTransaction() : await this.acquire();
-    if (!held) await runRaw(client, { text: 'BEGIN' });
     let rowCount: number;
     try {
+      // BEGIN belongs inside the error path (P4R N5): a client that dies
+      // exactly here must not escape the adapter seam unwrapped, and the
+      // client must not stay checked out - same rule as `execute`.
+      if (!held) await runRaw(client, { text: 'BEGIN' });
       rowCount = await this.runBatchRows(client, translation, normalizedRows);
       if (!held) await runRaw(client, { text: 'COMMIT' });
     } catch (error) {

@@ -26,9 +26,14 @@ Since every vendor offers its own driver implementation, this will serve as a un
 
 ## Development & testing
 
-The implementation plan lives in [roadmap.md](roadmap.md); the package
-currently ships the P0 scaffolding (contract types, test harness, CI)
-without adapter code.
+The implementation plan lives in [roadmap.md](roadmap.md). The package
+currently ships the P1 core: the vendor-neutral execute contract with
+the full named-bind rules, strictness checks before every roundtrip,
+the unified error family, the capability model and event hooks
+([docs/contract.md](docs/contract.md),
+[docs/capabilities.md](docs/capabilities.md),
+[docs/events-and-vendor-options.md](docs/events-and-vendor-options.md)).
+No vendor adapter code yet (P2-P4), no database required for any test.
 
 `npm test` is green without any database: unit tests always run, and the
 per-driver integration suites (oracle, pg, mariadb) skip cleanly until a

@@ -51,8 +51,23 @@ export class ConnectorError extends Error {
 export class ConnectorContractError extends ConnectorError implements ConnectorContractErrorInfo {
   override readonly code: ConnectorErrorCode;
 
-  constructor(code: ConnectorErrorCode, message: string, cause?: unknown) {
-    super(code, message, cause === undefined ? undefined : { cause });
+  /**
+   * `info` carries the vendor codes when a contract error was MAPPED from a
+   * vendor failure (e.g. Oracle ORA-01008 -> `unknown-placeholder`, roadmap
+   * 3.3): the vendor code and SQLSTATE must survive the mapping, not only
+   * the wrapped throwable in `cause`.
+   */
+  constructor(
+    code: ConnectorErrorCode,
+    message: string,
+    cause?: unknown,
+    info?: { sqlState?: string; vendorCode?: string },
+  ) {
+    const options =
+      cause === undefined && info === undefined
+        ? undefined
+        : { cause, sqlState: info?.sqlState, vendorCode: info?.vendorCode };
+    super(code, message, options);
     this.name = 'ConnectorContractError';
     this.code = code;
   }

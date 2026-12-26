@@ -1,28 +1,48 @@
 /**
- * Shop-corpus lane for the MariaDB adapter (roadmap T1 corpus).
+ * Shop-corpus lane for the MariaDB adapter (roadmap T1 corpus, P3
+ * adapter): runs the ten DDL/DML steps of docs/test-data-model.md
+ * through createMariaDbAdapter + createConnection (named binds native,
+ * every statement over the vendor execute()/prepared path).
  *
- * The shared corpus (tests/integration/shop-corpus.ts) and the MariaDB
- * dialect config are ready, but the MariaDB adapter itself lands with
- * roadmap P3: until then this lane skips with a printed reason so
- * `npm test` stays green everywhere (docs/testing.md). Target
- * resolution still runs, so a half-configured DBCONN_MARIADB_* setup
- * stays a hard error instead of a silent skip.
+ * Target resolution and skip semantics: tests/harness/config.ts and
+ * docs/testing.md. Without DBCONN_MARIADB_* the lane skips cleanly with
+ * a printed reason; CI never connects. The corpus itself is repeatable
+ * back-to-back on one instance (see shop-corpus.ts).
  */
-import { describe, it } from 'vitest';
+import { describe } from 'vitest';
+import { createMariaDbAdapter } from '../../src/adapters/mariadb';
+import type { MariaDbAdapter } from '../../src/adapters/mariadb';
+import { createConnection } from '../../src/connection';
 import { resolveTarget } from '../harness/config';
+import { registerShopCorpus } from './shop-corpus';
 
-const { skipReason } = resolveTarget('mariadb');
+const { target, skipReason } = resolveTarget('mariadb');
 
-const reason =
-  'mariadb adapter lands with roadmap P3; wire registerShopCorpus("mariadb", ...) here once src/adapters/mariadb.ts exists' +
-  (skipReason === undefined ? '' : `; target not configured either (${skipReason})`);
+if (skipReason !== undefined) {
+  console.log(`[db-connector] shop/mariadb: integration suite skipped (${skipReason})`);
+}
 
-console.log(`[db-connector] shop/mariadb: integration suite skipped (${reason})`);
-
-describe.skip('integration: shop corpus (mariadb)', () => {
-  it('placeholder: runs the shared shop corpus when the mariadb adapter lands', () => {
-    // P3: createMariaDbAdapter + createConnection, then replace this
-    // file body with registerShopCorpus('mariadb', ...) as
-    // shop.oracle.test.ts does.
+describe.skipIf(target === undefined)('integration: shop corpus (mariadb)', () => {
+  registerShopCorpus('mariadb', () => {
+    if (target === undefined) {
+      throw new Error('unreachable: suite runs only with a resolved target');
+    }
+    const pw = target.password;
+    const adapter: MariaDbAdapter = createMariaDbAdapter({
+      host: target.host,
+      port: target.port,
+      database: target.database,
+      user: target.user,
+      password: pw,
+      pool: { min: 1, max: 4 },
+    });
+    const conn = createConnection(adapter);
+    return {
+      conn,
+      // adapter-level seams until P6 unifies executeMany and tx control
+      batch: (sql, rows) => adapter.executeMany(sql, rows),
+      commitTx: () => adapter.commit(),
+      rollbackTx: () => adapter.rollback(),
+    };
   });
 });

@@ -161,6 +161,18 @@ const INSERT_CUSTOMER_SQL =
 const INSERT_ITEM_SQL =
   'INSERT INTO order_items (order_id, position, product_name, qty, unit_price, amount) VALUES (:order_id, :position, :product_name, :qty, :unit_price, :amount)';
 
+/** Steps 7a-7c share the shape: a violating action must surface as a
+ * vendor-error ConnectorError whose preserved code belongs to the family. */
+async function expectViolation(
+  codes: readonly string[],
+  action: () => Promise<unknown>,
+): Promise<void> {
+  const error = await captureError(action);
+  expect(error.code).toBe('vendor-error');
+  expect(codes).toContain(error.vendorCode);
+  expect(error.cause).toBeInstanceOf(Error);
+}
+
 /**
  * Register the ten corpus steps of docs/test-data-model.md against the
  * current vitest suite. Called from inside a per-driver `describe`; the
@@ -213,17 +225,6 @@ export function registerShopCorpus(driver: ShopDriver, makeContext: () => ShopCo
     });
   }
 
-  /** Steps 7a-7c share the shape: a violating action must surface as a
-   * vendor-error ConnectorError whose preserved code belongs to the family. */
-  async function expectViolation(
-    codes: readonly string[],
-    action: () => Promise<unknown>,
-  ): Promise<void> {
-    const error = await captureError(action);
-    expect(error.code).toBe('vendor-error');
-    expect(codes).toContain(error.vendorCode);
-    expect(error.cause).toBeInstanceOf(Error);
-  }
 
   async function dropAll(): Promise<void> {
     for (const sql of dialect.drops) {

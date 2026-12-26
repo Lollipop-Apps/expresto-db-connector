@@ -6,12 +6,31 @@
  * skip semantics stay intact - without DBCONN_PG_* it skips with a
  * printed reason and CI never connects).
  */
-import { describe } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { createPgAdapter } from '../../src/adapters/pg';
 import type { PgAdapter } from '../../src/adapters/pg';
 import { createConnection } from '../../src/connection';
+import { CAPABILITY_MATRIX } from '../../src/capabilities';
 import { resolveTarget } from '../harness/config';
 import { registerShopCorpus } from './shop-corpus';
+
+// Structural guard without a database (and Sonar-visible): the lane must
+// wire a pg adapter whose pool stays lazy, so importing and building the
+// context never opens a session. The ten real corpus steps are registered
+// dynamically by registerShopCorpus below.
+it('pg lane wiring builds the pg adapter offline (lazy pool: zero roundtrips)', async () => {
+  const pw = 'structural-check';
+  const probe = createPgAdapter({
+    host: 'invalid.invalid',
+    database: 'x',
+    user: 'x',
+    password: pw,
+  });
+  expect(probe.driver).toBe('pg');
+  expect(probe.capabilities).toBe(CAPABILITY_MATRIX.pg);
+  expect(probe.connectionsInUse()).toBeUndefined(); // lazy: nothing connected yet
+  await probe.close();
+});
 
 const { target, skipReason } = resolveTarget('pg');
 

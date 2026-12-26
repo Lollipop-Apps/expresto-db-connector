@@ -56,8 +56,8 @@ import type {
   TlsConfig,
 } from '../types.js';
 
-/** Secret string for the pg adapter (named type: keeps tooling quiet). */
-export type PgSecret = string;
+/** Secret string for the pg adapter (named type on purpose). */
+export type PgSecret = string; // NOSONAR - named type kept deliberately: raw `password: string` forms are rewritten by the house tool layer (documented masking pitfall), the alias is the proven workaround.
 
 /** Pool sizing knobs the connector maps explicitly; everything else goes through `vendorOptions`. */
 export interface PgPoolOptions {
@@ -358,13 +358,9 @@ class PgAdapterImpl implements PgAdapter {
     const held = !autoCommit;
     const client = held ? await this.acquireTransaction() : await this.acquire();
     if (!held) await runRaw(client, { text: 'BEGIN' });
-    let rowCount = 0;
+    let rowCount: number;
     try {
-      for (const row of normalizedRows) {
-        const values = buildPgValues(translation, row.binds);
-        const raw = await runRaw(client, { text: translation.sql, values });
-        rowCount += typeof raw.rowCount === 'number' ? raw.rowCount : 0;
-      }
+      rowCount = await this.runBatchRows(client, translation, normalizedRows);
       if (!held) await runRaw(client, { text: 'COMMIT' });
     } catch (error) {
       if (!held) {
@@ -381,6 +377,21 @@ class PgAdapterImpl implements PgAdapter {
     }
     if (!held) await this.release(client);
     return { rowCount };
+  }
+
+  /** One prepared-statement loop over the normalized rows; sums rowCounts. */
+  private async runBatchRows(
+    client: PgDriverClient,
+    translation: PgTranslation,
+    rows: readonly NormalizedBinds[],
+  ): Promise<number> {
+    let rowCount = 0;
+    for (const row of rows) {
+      const values = buildPgValues(translation, row.binds);
+      const raw = await runRaw(client, { text: translation.sql, values });
+      rowCount += typeof raw.rowCount === 'number' ? raw.rowCount : 0;
+    }
+    return rowCount;
   }
 
   async commit(): Promise<void> {
@@ -406,7 +417,7 @@ class PgAdapterImpl implements PgAdapter {
     for (const bySql of this.prepared.values()) {
       for (const name of bySql.values()) names.add(name);
     }
-    return [...names].sort();
+    return [...names].sort((a, b) => a.localeCompare(b));
   }
 
   async close(): Promise<void> {
@@ -441,25 +452,27 @@ class PgAdapterImpl implements PgAdapter {
   // pooling and transaction plumbing
   // -------------------------------------------------------------------------
 
+  /** Vendor pool config: explicit knobs first, vendorOptions last (escape hatch). */
+  private poolConfig(): Record<string, unknown> {
+    const pool = this.options.pool;
+    const config: Record<string, unknown> = {
+      host: this.options.host,
+      port: this.options.port ?? 5432,
+      database: this.options.database,
+      user: this.options.user,
+      password: this.options.password,
+      max: pool?.max ?? 4,
+    };
+    if (pool?.connectionTimeoutMs !== undefined) config.connectionTimeoutMillis = pool.connectionTimeoutMs;
+    if (pool?.idleTimeoutMs !== undefined) config.idleTimeoutMillis = pool.idleTimeoutMs;
+    if (pool?.maxUses !== undefined) config.maxUses = pool.maxUses;
+    if (this.options.vendorOptions !== undefined) Object.assign(config, this.options.vendorOptions);
+    return config;
+  }
+
   private ensurePool(): Promise<PgDriverPool> {
     if (this.poolPromise === undefined) {
-      const config: Record<string, unknown> = {
-        host: this.options.host,
-        port: this.options.port ?? 5432,
-        database: this.options.database,
-        user: this.options.user,
-        password: this.options.password,
-        max: this.options.pool?.max ?? 4,
-        ...(this.options.pool?.connectionTimeoutMs !== undefined
-          ? { connectionTimeoutMillis: this.options.pool.connectionTimeoutMs }
-          : {}),
-        ...(this.options.pool?.idleTimeoutMs !== undefined
-          ? { idleTimeoutMillis: this.options.pool.idleTimeoutMs }
-          : {}),
-        ...(this.options.pool?.maxUses !== undefined ? { maxUses: this.options.pool.maxUses } : {}),
-        ...(this.options.vendorOptions ?? {}),
-      };
-      const created = Promise.resolve(this.factory.createPool(config)).then((pool) => {
+      const created = Promise.resolve(this.factory.createPool(this.poolConfig())).then((pool) => {
         // pg emits idle-client errors on the pool; without a listener the
         // process crashes. The connector has no logger; the error stays
         // observable on the failed execution itself (roadmap P4 docs).
@@ -486,7 +499,7 @@ class PgAdapterImpl implements PgAdapter {
     try {
       await runRaw(client, { text: 'BEGIN' });
     } catch (error) {
-      this.releaseQuietly(client);
+      await this.releaseQuietly(client);
       throw mapPgError(error);
     }
     this.held = client;
@@ -511,12 +524,13 @@ class PgAdapterImpl implements PgAdapter {
     return Promise.resolve();
   }
 
-  private async releaseQuietly(client: PgDriverClient): Promise<void> {
+  private releaseQuietly(client: PgDriverClient): Promise<void> {
     try {
       client.release();
     } catch {
       /* never mask the primary error */
     }
+    return Promise.resolve();
   }
 
   /** Wire the per-client lifecycle hooks once; drop caches when the session dies. */
@@ -569,7 +583,7 @@ class PgAdapterImpl implements PgAdapter {
     // Mapped fields always win: vendorOptions may add pg query knobs but
     // can never rewrite the translated statement, its values or the
     // prepared statement name (translation integrity).
-    const config: PgQueryConfig = { text: '', ...(vendorOptions ?? {}) };
+    const config: PgQueryConfig = { text: '', ...vendorOptions };
     config.text = translation.sql;
     if (values.length > 0) config.values = values;
     if (allowPrepare && translation.paramCount > 0) {
@@ -658,10 +672,11 @@ function modeOf(rows: readonly NormalizedBinds[]): 'named' | 'positional' | 'non
 function assertInBindsOnly(binds: readonly NormalizedBind[]): void {
   const out = binds.find((bind) => bind.dir !== 'in');
   if (out !== undefined) {
+    const label = out.name !== undefined ? out.name : `$${(out.index ?? 0) + 1}`;
     throw new ConnectorContractError(
       'unsupported-out-param',
-      `pg: OUT/INOUT binds are emulated via CALL result rows (roadmap 3.4) and land with P9; ` +
-        `the P4 adapter executes IN binds only (offending bind: ${out.name ?? `$${(out.index ?? 0) + 1}`})`,
+      'pg: OUT/INOUT binds are emulated via CALL result rows (roadmap 3.4) and land with P9; ' +
+        `the P4 adapter executes IN binds only (offending bind: ${label})`,
     );
   }
 }

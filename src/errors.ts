@@ -1,0 +1,117 @@
+/**
+ * Unified error model (roadmap.md section 4): one error class family for
+ * all contract violations, plus a wrapper that guarantees no raw vendor
+ * error ever crosses the connector boundary (roadmap 3.2-3.4).
+ *
+ * The five contract codes are the family named in roadmap 3.4; the
+ * case-to-code mapping is specified in docs/contract.md. Vendor failures
+ * surface as `ConnectorError` with code `vendor-error`, the vendor's own
+ * code preserved in `vendorCode`/`sqlState` and the original throwable
+ * as `cause`.
+ */
+import type { ConnectorErrorCode, ConnectorContractErrorInfo } from './types.js';
+
+/** The five contract error codes of the unified family (roadmap 3.4). */
+export const CONTRACT_ERROR_CODES: readonly ConnectorErrorCode[] = [
+  'unknown-placeholder',
+  'missing-placeholder',
+  'extra-bind-value',
+  'mixed-bind-modes',
+  'unsupported-out-param',
+];
+
+/** Wrapper code for wrapped vendor failures (not a contract code). */
+export const VENDOR_ERROR_CODE = 'vendor-error';
+
+export interface ConnectorErrorOptions {
+  sqlState?: string;
+  vendorCode?: string;
+  cause?: unknown;
+}
+
+/** Base of the connector error family. Nothing else may cross the boundary. */
+export class ConnectorError extends Error {
+  readonly code: string;
+  readonly sqlState?: string;
+  readonly vendorCode?: string;
+
+  constructor(code: string, message: string, options?: ConnectorErrorOptions) {
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
+    this.name = 'ConnectorError';
+    this.code = code;
+    this.sqlState = options?.sqlState;
+    this.vendorCode = options?.vendorCode;
+  }
+}
+
+/**
+ * Contract violation raised by the core before any roundtrip
+ * (strictness, bind-mode mixing, unsupported OUT params).
+ */
+export class ConnectorContractError extends ConnectorError implements ConnectorContractErrorInfo {
+  override readonly code: ConnectorErrorCode;
+
+  constructor(code: ConnectorErrorCode, message: string, cause?: unknown) {
+    super(code, message, cause === undefined ? undefined : { cause });
+    this.name = 'ConnectorContractError';
+    this.code = code;
+  }
+}
+
+/** Type guard for the whole family (contract errors included). */
+export function isConnectorError(error: unknown): error is ConnectorError {
+  return error instanceof ConnectorError;
+}
+
+interface VendorErrorShape {
+  message?: unknown;
+  code?: unknown;
+  sqlState?: unknown;
+}
+
+// Vendor code tokens visible in message text (Oracle families; adapters
+// pass exact codes explicitly, this is the fallback for loose throwables).
+const MESSAGE_CODE_RE = /\b((?:ORA|NJS)-\d+)\b/;
+const SQLSTATE_RE = /^\d{5}$/;
+
+function readStringOrNumber(value: unknown): string | undefined {
+  if (typeof value === 'string' && value !== '') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return undefined;
+}
+
+/**
+ * Normalize anything thrown by an adapter (or worse) into a
+ * ConnectorError. Already-wrapped errors pass through unchanged. The
+ * original throwable is always kept as `cause`; vendor codes are lifted
+ * into `vendorCode`/`sqlState` when recognizable (generic shape:
+ * `.code`/`.sqlState` properties, plus the Oracle ORA-/NJS- message
+ * prefix). Adapters with richer vendor error shapes pass `details`.
+ */
+export function asConnectorError(
+  error: unknown,
+  details?: { vendorCode?: string; sqlState?: string },
+): ConnectorError {
+  if (isConnectorError(error)) return error;
+
+  const shape: VendorErrorShape =
+    typeof error === 'object' && error !== null ? (error as VendorErrorShape) : {};
+  const message =
+    typeof shape.message === 'string' && shape.message !== ''
+      ? shape.message
+      : `Non-error thrown by driver: ${String(error)}`;
+
+  let vendorCode = details?.vendorCode ?? readStringOrNumber(shape.code);
+  let sqlState = details?.sqlState ?? readStringOrNumber(shape.sqlState);
+  if (vendorCode === undefined) vendorCode = MESSAGE_CODE_RE.exec(message)?.[1];
+  // pg-style: the SQLSTATE lives in `.code` as a five-character string.
+  if (sqlState === undefined && vendorCode !== undefined && SQLSTATE_RE.test(vendorCode)) {
+    sqlState = vendorCode;
+  }
+
+  return new ConnectorError(VENDOR_ERROR_CODE, message, {
+    vendorCode,
+    sqlState,
+    cause: error,
+  });
+}

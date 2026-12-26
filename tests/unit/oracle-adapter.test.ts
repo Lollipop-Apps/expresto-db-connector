@@ -153,7 +153,6 @@ function makeFakeClient(): FakeClient {
 }
 
 function baseOptions(extra?: Record<string, unknown>): OracleAdapterOptions {
-  const pw = 'test-secret-never-logged';
   return {
     host: 'db.internal',
     port: 1521,
@@ -673,7 +672,6 @@ describe('executeMany array DML (criterion 2, offline half)', () => {
     const client = makeFakeClient();
     const adapter = createOracleAdapter(baseOptions(), { client });
     await adapter.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }], { autoCommit: false });
-    const pool = client.pools[0] as FakePool;
     expect(adapter.connectionsInUse()).toBe(1);
     await adapter.rollback();
     expect(adapter.connectionsInUse()).toBe(0);

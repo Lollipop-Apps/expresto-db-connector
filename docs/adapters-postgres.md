@@ -70,9 +70,12 @@ reuse (protocol reference: extended-query flow, named statements).
 - It is dropped when a client emits `end` or `error`, and `close()` ends
   the pool and clears everything: nothing leaks over a connection close.
 - Statements inside a held `autoCommit: false` transaction are NOT
-  prepared: a Parse inside a transaction that later rolls back vanishes
-  server-side with it, and re-binding a vanished statement would fail
-  with 26000. Autocommit (the contract default) is the prepared path.
+  prepared: cache entries whose fate would depend on the transaction
+  outcome stay out of the cache deliberately - a conservative choice,
+  not a vendor requirement (measured 2026-12-26: pg's protocol-level
+  named statements survive a rollback; only the SQL `PREPARE` command
+  is transactional, and this adapter never sends it). Autocommit (the
+  contract default) is the prepared path.
 - Diagnostics seam: `preparedStatementCount()` /
   `preparedStatementNames()` (used by the live suite to cross-check
   against `pg_prepared_statements`).
@@ -106,15 +109,20 @@ strictness runs per row before any roundtrip.
 `src/adapters/pg-errors.ts` wraps every vendor failure into
 `ConnectorError` with code `vendor-error` and the SQLSTATE preserved in
 `vendorCode` (pg sends it in `error.code`); `sqlState` is filled from the
-same value. The family table (live-probed against the instance):
+same value. The family table (the four codes marked `live` are stabbed
+against the instance in `tests/integration/pg.test.ts`; the others are
+pinned by `tests/unit/pg-adapter.test.ts`):
 
-| Family | SQLSTATE |
-| --- | --- |
-| unique violation | 23505 |
-| check violation | 23514 |
-| foreign key violation | 23503 / 23504 |
-| syntax error | 42601 |
-| aborted transaction (context) | 25P02 |
+| Family | SQLSTATE | Probe |
+| --- | --- | --- |
+| unique violation | 23505 | live |
+| check violation | 23514 | live |
+| foreign key violation | 23503 / 23504 | live / unit |
+| syntax error | 42601 | live |
+| aborted transaction (context) | 25P02 | unit |
+
+23504 cannot be live-probed on pg: a foreign key referencing a missing
+table already fails at DDL time, so only the unit suite pins the code.
 
 Contract violations from the core (`ConnectorContractError`) pass
 through unchanged. Non-error throwables are wrapped with the cause kept.
@@ -151,11 +159,11 @@ descriptor rides along as `vendorType` (roadmap P7 passthrough).
 
 ## Live test run
 
-2026-12-26 against `dbconn-pg` on 360p-workhorse:5432 (PostgreSQL 18.7,
-docs/db-test-images.md), env via `DBCONN_PG_*` (docs/testing.md):
+2026-12-26 against `dbconn-pg` on the internal test host (PostgreSQL
+18.7, docs/db-test-images.md), env via `DBCONN_PG_*` (docs/testing.md):
 
 - `tests/integration/pg.test.ts` and the T1 lane
-  `tests/integration/shop.pg.test.ts` (all ten corpus steps): 18/18
+  `tests/integration/shop.pg.test.ts` (all ten corpus steps): 19/19
   green in a back-to-back double run; without the env both lanes skip
   with the printed reason.
 - `pg_prepared_statements` proof: after three executions of one

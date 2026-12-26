@@ -28,12 +28,17 @@ code in P12.
 | `outBinds` | true | true | true |
 | `outBindsEmulated` | false | true | true |
 | `packages` | true | false | false |
-| `packageIntrospection` | true | false | false |
+| `packageIntrospection` | false | false | false |
 | `perRowBatchErrors` | true | false | false |
 | `batchAbortOnFirstError` | false | true | true |
 | `batchMechanism` | `native-batch` | `native-batch` | `multi-row-values` |
 | `connectionTagging` | false | false | false |
 | `namedBinds` | true | true | false |
+
+The oracle `packageIntrospection` cell is false because the matrix
+tracks the connector API: Oracle can introspect packages vendor-natively
+(e.g. via its data dictionary), while the connector's own introspection
+surface is explicitly v2 (roadmap P9).
 
 ## Lookup and non-capabilities
 

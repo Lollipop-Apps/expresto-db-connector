@@ -20,8 +20,11 @@ const DRIVER_NAMES: readonly string[] = ['oracle', 'pg', 'mariadb'];
  *   vendor path into result.outBinds); outBindsEmulated marks pg and
  *   MariaDB, where the semantics are declared-type emulation, not the
  *   vendor-native OUT parameter.
- * - packages / packageIntrospection are the Oracle-only PL/SQL concept;
- *   pg and MariaDB map packages as schema-qualified call text only.
+ * - packages is the Oracle-only PL/SQL concept; pg and MariaDB map
+ *   packages as schema-qualified call text only.
+ * - packageIntrospection is vendor-native on Oracle, but the matrix
+ *   describes the CONNECTOR API and that surface is explicitly v2
+ *   (roadmap P9), so oracle reports false in v1.
  * - perRowBatchErrors is Oracle-only; MariaDB `batch()` and the pg loop
  *   abort at the first failing row (batchAbortOnFirstError).
  * - connectionTagging needs Oracle thick mode; all v1 defaults (thin)
@@ -34,7 +37,7 @@ export const CAPABILITY_MATRIX: Readonly<Record<DriverName, Capabilities>> = {
     outBinds: true,
     outBindsEmulated: false,
     packages: true,
-    packageIntrospection: true,
+    packageIntrospection: false,
     perRowBatchErrors: true,
     batchAbortOnFirstError: false,
     batchMechanism: 'native-batch',

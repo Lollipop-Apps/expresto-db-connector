@@ -16,7 +16,7 @@ const ORACLE: Capabilities = {
   outBinds: true,
   outBindsEmulated: false,
   packages: true,
-  packageIntrospection: true,
+  packageIntrospection: false,
   perRowBatchErrors: true,
   batchAbortOnFirstError: false,
   batchMechanism: 'native-batch',

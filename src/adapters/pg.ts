@@ -672,7 +672,7 @@ function modeOf(rows: readonly NormalizedBinds[]): 'named' | 'positional' | 'non
 function assertInBindsOnly(binds: readonly NormalizedBind[]): void {
   const out = binds.find((bind) => bind.dir !== 'in');
   if (out !== undefined) {
-    const label = out.name !== undefined ? out.name : `$${(out.index ?? 0) + 1}`;
+    const label = out.name ?? `$${(out.index ?? 0) + 1}`;
     throw new ConnectorContractError(
       'unsupported-out-param',
       'pg: OUT/INOUT binds are emulated via CALL result rows (roadmap 3.4) and land with P9; ' +

@@ -3,8 +3,11 @@
 // package "type". The marker files are build artifacts (dist/ is ignored).
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = new URL('..', import.meta.url).pathname;
+// fileURLToPath, not URL.pathname: the latter percent-encodes and breaks
+// paths with spaces or umlauts (Giovanni review N2 on t_4843a443).
+const root = fileURLToPath(new URL('..', import.meta.url));
 
 const markers = [
   ['esm', 'module'],

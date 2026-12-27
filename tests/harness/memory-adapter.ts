@@ -3,12 +3,20 @@
  * This is TEST INFRASTRUCTURE, not a vendor adapter: it records what the
  * core sends it, echoes OUT binds, and can be told to fail like a vendor
  * would. No network, no database, no vendor driver.
+ *
+ * P5 added the transaction primitives: every call lands in `txLog` in
+ * order, and `beginFailWith`/`commitFailWith`/`rollbackFailWith`/
+ * `savepointFailWith` inject one-shot primitive failures (the runner's
+ * error-priority and release guarantees are proven against these).
  */
+import { ConnectorError } from '../../src/errors';
 import type {
   AdapterExecuteRequest,
   Capabilities,
   DriverAdapter,
   ResultSet,
+  TransactionIsolationLevel,
+  TransactionPrimitives,
 } from '../../src/types.js';
 import { CAPABILITY_MATRIX, type DriverName } from '../../src/capabilities.js';
 
@@ -37,6 +45,19 @@ export class MemoryAdapter implements DriverAdapter {
   closeFailWith?: unknown;
   closed = 0;
 
+  // --- P5 transaction double state -------------------------------------
+  /** Transaction primitive calls in order, e.g. `begin:serializable`, `savepoint:sp1`. */
+  readonly txLog: string[] = [];
+  /** One-shot primitive failures (thrown once, then cleared). */
+  beginFailWith?: unknown;
+  commitFailWith?: unknown;
+  rollbackFailWith?: unknown;
+  savepointFailWith?: unknown;
+  /** False omits the whole `transactions` surface (transactions-unsupported path). */
+  provideTransactions = true;
+  /** True between begin and commit/rollback (mirrors a held vendor session). */
+  txOpen = false;
+
   constructor(driver: DriverName | string = 'oracle', capabilities?: Capabilities) {
     this.driver = driver;
     this.capabilities = capabilities ?? CAPABILITY_MATRIX[driver as DriverName] ?? {
@@ -49,7 +70,84 @@ export class MemoryAdapter implements DriverAdapter {
       batchMechanism: 'prepared-loop',
       connectionTagging: false,
       namedBinds: true,
+      savepoints: true,
+      isolationLevels: [],
     };
+  }
+
+  /**
+   * P5 transaction primitives mirroring the vendor adapters' rules:
+   * eager begin (double begin refused), commit/rollback end the held
+   * state (no-op without one, JDBC parity), savepoint operations need an
+   * open transaction. Everything is logged for assertions.
+   */
+  get transactions(): TransactionPrimitives | undefined {
+    if (!this.provideTransactions) return undefined;
+    return {
+      begin: async (isolation?: TransactionIsolationLevel): Promise<void> => {
+        this.txLog.push(isolation === undefined ? 'begin' : `begin:${isolation}`);
+        if (this.beginFailWith !== undefined) {
+          const failure = this.beginFailWith;
+          this.beginFailWith = undefined;
+          throw failure;
+        }
+        if (this.txOpen) {
+          throw new ConnectorError('transaction-already-active', 'double: transaction already open');
+        }
+        this.txOpen = true;
+      },
+      commit: async (): Promise<void> => {
+        this.txLog.push('commit');
+        this.txOpen = false;
+        if (this.commitFailWith !== undefined) {
+          const failure = this.commitFailWith;
+          this.commitFailWith = undefined;
+          throw failure;
+        }
+      },
+      rollback: async (): Promise<void> => {
+        this.txLog.push('rollback');
+        this.txOpen = false;
+        if (this.rollbackFailWith !== undefined) {
+          const failure = this.rollbackFailWith;
+          this.rollbackFailWith = undefined;
+          throw failure;
+        }
+      },
+      savepoint: async (name: string): Promise<void> => {
+        this.txLog.push(`savepoint:${name}`);
+        if (this.savepointFailWith !== undefined) {
+          const failure = this.savepointFailWith;
+          this.savepointFailWith = undefined;
+          throw failure;
+        }
+        this.txOpen = true; // savepoints may start the transaction (vendor lazy rule)
+      },
+      rollbackToSavepoint: async (name: string): Promise<void> => {
+        this.txLog.push(`rollbackTo:${name}`);
+        this.requireTxOpen('ROLLBACK TO SAVEPOINT');
+        this.failSavepointOp();
+      },
+      releaseSavepoint: async (name: string): Promise<void> => {
+        this.txLog.push(`release:${name}`);
+        this.requireTxOpen('RELEASE SAVEPOINT');
+        this.failSavepointOp();
+      },
+    };
+  }
+
+  private requireTxOpen(op: string): void {
+    if (!this.txOpen) {
+      throw new ConnectorError('no-active-transaction', `double: ${op} without an open transaction`);
+    }
+  }
+
+  private failSavepointOp(): void {
+    if (this.savepointFailWith !== undefined) {
+      const failure = this.savepointFailWith;
+      this.savepointFailWith = undefined;
+      throw failure;
+    }
   }
 
   get roundtripCount(): number {

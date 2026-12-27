@@ -126,7 +126,7 @@ function cents(amount: number): number {
 }
 
 /** Vendor-passthrough row access (array today on Oracle, object later). */
-function columnValues(row: unknown): unknown[] {
+export function columnValues(row: unknown): unknown[] {
   if (Array.isArray(row)) return row as unknown[];
   if (typeof row === 'object' && row !== null) return Object.values(row);
   return [row];

@@ -22,6 +22,8 @@ const ORACLE: Capabilities = {
   batchMechanism: 'native-batch',
   connectionTagging: false,
   namedBinds: true,
+  savepoints: true,
+  isolationLevels: ['read-committed', 'serializable'],
 };
 
 const MARIADB: Capabilities = {
@@ -34,6 +36,8 @@ const MARIADB: Capabilities = {
   batchMechanism: 'native-batch',
   connectionTagging: false,
   namedBinds: true,
+  savepoints: true,
+  isolationLevels: ['read-uncommitted', 'read-committed', 'repeatable-read', 'serializable'],
 };
 
 const PG: Capabilities = {
@@ -46,6 +50,8 @@ const PG: Capabilities = {
   batchMechanism: 'multi-row-values',
   connectionTagging: false,
   namedBinds: false,
+  savepoints: true,
+  isolationLevels: ['read-uncommitted', 'read-committed', 'repeatable-read', 'serializable'],
 };
 
 describe('capability matrix (roadmap 2 driver analysis, pinned)', () => {
@@ -92,6 +98,8 @@ describe('API refuses and explains non-capabilities', () => {
     batchMechanism: 'prepared-loop',
     connectionTagging: false,
     namedBinds: true,
+    savepoints: true,
+    isolationLevels: [],
   };
 
   it('OUT bind on a driver without the capability: unsupported-out-param, zero roundtrips', async () => {

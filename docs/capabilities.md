@@ -27,6 +27,8 @@ code in P12.
 | `batchMechanism` | the mechanism this vendor maps to (P6) |
 | `connectionTagging` | connection tagging (Oracle thick mode only; all v1 defaults are thin, hence false) |
 | `namedBinds` | driver understands `:name` itself (pg: false, the core translator applies, roadmap 3.3) |
+| `savepoints` | named savepoints inside an open transaction (P5; all three v1 drivers: true, Oracle's `RELEASE` is the documented no-op - docs/transactions.md) |
+| `isolationLevels` | the unified isolation levels `withTransaction` may set on this driver (P5); anything else fails as `unsupported-isolation` before the roundtrip - docs/transactions.md |
 
 ## Matrix
 
@@ -41,11 +43,22 @@ code in P12.
 | `batchMechanism` | `native-batch` | `native-batch` | `multi-row-values` |
 | `connectionTagging` | false | false | false |
 | `namedBinds` | true | true | false |
+| `savepoints` | true | true | true |
+| `isolationLevels` | `read-committed`, `serializable` | all four unified levels | all four unified levels (READ UNCOMMITTED executes as READ COMMITTED) |
 
 The oracle `packageIntrospection` cell is false because the matrix
 tracks the connector API: Oracle can introspect packages vendor-natively
 (e.g. via its data dictionary), while the connector's own introspection
 surface is explicitly v2 (roadmap P9).
+
+The `isolationLevels` cells are live-read on the test instances (P5):
+pg speaks all four levels (`SHOW transaction_isolation` read-back; it
+accepts READ UNCOMMITTED and reports it, but has no dirty reads),
+MariaDB does all four as one-shot `SET TRANSACTION` with a
+REPEATABLE-READ session default, and Oracle only knows its READ
+COMMITTED default plus SERIALIZABLE - READ UNCOMMITTED and REPEATABLE
+READ are refused as `unsupported-isolation` before the roundtrip (the
+server's own answer would be ORA-02179). Details: docs/transactions.md.
 
 ## Lookup and non-capabilities
 

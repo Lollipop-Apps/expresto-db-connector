@@ -31,6 +31,17 @@ const DRIVER_NAMES: readonly string[] = ['oracle', 'pg', 'mariadb'];
  *   report false.
  * - namedBinds marks whether the driver understands `:name` itself;
  *   on pg the connector lexer translates.
+ * - savepoints (P5): all three v1 drivers run named savepoints inside an
+ *   open transaction. Oracle has no RELEASE SAVEPOINT statement (ORA-00900
+ *   is the server's own answer); the connector maps release to the
+ *   documented no-op there (docs/transactions.md).
+ * - isolationLevels (P5) pins what withTransaction may set per driver,
+ *   live-verified against the test instances: pg speaks all four levels
+ *   (READ UNCOMMITTED is accepted but executed as READ COMMITTED - pg has
+ *   no dirty reads); MariaDB defaults to REPEATABLE-READ and does all four;
+ *   Oracle only knows READ COMMITTED (its default) and SERIALIZABLE -
+ *   READ UNCOMMITTED and REPEATABLE READ are refused as
+ *   `unsupported-isolation` before the roundtrip (server-side ORA-02179).
  */
 export const CAPABILITY_MATRIX: Readonly<Record<DriverName, Capabilities>> = {
   oracle: {
@@ -43,6 +54,8 @@ export const CAPABILITY_MATRIX: Readonly<Record<DriverName, Capabilities>> = {
     batchMechanism: 'native-batch',
     connectionTagging: false,
     namedBinds: true,
+    savepoints: true,
+    isolationLevels: ['read-committed', 'serializable'],
   },
   mariadb: {
     outBinds: true,
@@ -54,6 +67,8 @@ export const CAPABILITY_MATRIX: Readonly<Record<DriverName, Capabilities>> = {
     batchMechanism: 'native-batch',
     connectionTagging: false,
     namedBinds: true,
+    savepoints: true,
+    isolationLevels: ['read-uncommitted', 'read-committed', 'repeatable-read', 'serializable'],
   },
   pg: {
     outBinds: true,
@@ -65,6 +80,8 @@ export const CAPABILITY_MATRIX: Readonly<Record<DriverName, Capabilities>> = {
     batchMechanism: 'multi-row-values',
     connectionTagging: false,
     namedBinds: false,
+    savepoints: true,
+    isolationLevels: ['read-uncommitted', 'read-committed', 'repeatable-read', 'serializable'],
   },
 };
 

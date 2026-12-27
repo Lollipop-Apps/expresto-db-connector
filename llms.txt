@@ -21,11 +21,13 @@
 - [Execute contract](docs/contract.md): The binding core contract - bind modes and named-bind rules, strictness checks before every roundtrip, unified error family and codes. Read before writing adapter or consumer code.
 - [Capability model](docs/capabilities.md): Per-driver capability matrix (bind modes, batching, metadata, TLS) and the getCapabilities API. Read before branching on vendor support in application code.
 - [Event hooks and vendorOptions](docs/events-and-vendor-options.md): before/after execute and error/warning event hooks plus the vendorOptions passthrough seam. Read for tracing, statistics or vendor escape hatches.
+- [Unified transactions](docs/transactions.md): withTransaction semantics across all three drivers - commit/rollback rules, guaranteed session return, savepoints, isolation levels behind capabilities and the SQLSTATE 40001 retry hook.
 
 ### Adapters
 
 - [Oracle adapter (P2)](docs/adapters-oracle.md): Reference adapter on node-oracledb 26 - thin/thick modes, vendor pool, transactions, error and metadata mapping. Read when working on or against the Oracle adapter.
 - [MariaDB adapter (P3)](docs/adapters-mariadb.md): MariaDB adapter on the official mariadb driver - named-placeholder routing via execute/prepared, vendor pool, native batch, error and metadata mapping. Read when working on or against the MariaDB adapter.
+- [PostgreSQL adapter (P4)](docs/adapters-postgres.md): The pg adapter on the unified contract - :name bind translation, per-client prepared cache, client-scoped transactions and the numeric fidelity rule.
 
 ### expresto Integration
 

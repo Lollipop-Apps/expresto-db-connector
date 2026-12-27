@@ -10,7 +10,10 @@
  * error-priority and release guarantees are proven against these).
  */
 import { ConnectorError } from '../../src/errors';
+import { chunkRows } from '../../src/batch';
 import type {
+  AdapterBatchRequest,
+  AdapterBatchResult,
   AdapterExecuteRequest,
   Capabilities,
   DriverAdapter,
@@ -26,8 +29,22 @@ export interface RecordedCall {
   vendorOptionsRef: unknown;
 }
 
+/** One recorded executeMany primitive call (P6 batch seam). */
+export interface RecordedBatchCall {
+  request: AdapterBatchRequest;
+  /** Chunks the double sent per request (chunkRows over request.chunkSize). */
+  chunks: number;
+  /** Identity of the vendorOptions object the caller passed (passthrough proof). */
+  vendorOptionsRef: unknown;
+}
+
 /** Default success shape, or a function computing a result per request. */
 export type DoubleBehavior = ResultSet | ((request: AdapterExecuteRequest) => ResultSet);
+
+/** Batch success shape, or a function computing a result per batch request. */
+export type DoubleBatchBehavior =
+  | AdapterBatchResult
+  | ((request: AdapterBatchRequest) => AdapterBatchResult);
 
 export class MemoryAdapter implements DriverAdapter {
   readonly driver: string;
@@ -57,6 +74,19 @@ export class MemoryAdapter implements DriverAdapter {
   provideTransactions = true;
   /** True between begin and commit/rollback (mirrors a held vendor session). */
   txOpen = false;
+
+  // --- P6 batch double state -------------------------------------------
+  /** One entry per executeMany primitive call; `chunks` simulates vendor roundtrips. */
+  readonly batchCalls: RecordedBatchCall[] = [];
+  /** Success shape; default reports one affected row per batch row. */
+  batchBehavior: DoubleBatchBehavior = (request) => ({
+    rowCount: request.rows.length,
+    dmlRowCounts: request.rows.map(() => 1),
+  });
+  /** When set, the next executeBatch throws this and clears it. */
+  batchFailWith?: unknown;
+  /** False omits the whole `executeBatch` surface (batch-unsupported path). */
+  provideBatch = true;
 
   constructor(driver: DriverName | string = 'oracle', capabilities?: Capabilities) {
     this.driver = driver;
@@ -152,6 +182,29 @@ export class MemoryAdapter implements DriverAdapter {
 
   get roundtripCount(): number {
     return this.calls.length;
+  }
+
+  /**
+   * P6 batch primitive double: records every unified `executeMany` call
+   * and simulates the chunked vendor roundtrips (`chunkRows` over the
+   * request), so tests can assert chunk boundaries without a database.
+   * `provideBatch = false` omits the surface (batch-unsupported path).
+   */
+  get executeBatch():
+    | ((request: AdapterBatchRequest) => Promise<AdapterBatchResult>)
+    | undefined {
+    if (!this.provideBatch) return undefined;
+    return async (request: AdapterBatchRequest): Promise<AdapterBatchResult> => {
+      const chunks = chunkRows(request.rows, request.chunkSize).length;
+      this.batchCalls.push({ request, chunks, vendorOptionsRef: request.vendorOptions });
+      if (this.batchFailWith !== undefined) {
+        const failure = this.batchFailWith;
+        this.batchFailWith = undefined;
+        throw failure;
+      }
+      if (typeof this.batchBehavior === 'function') return this.batchBehavior(request);
+      return { ...this.batchBehavior };
+    };
   }
 
   /** Last recorded request, for assertions on the normalized contract surface. */

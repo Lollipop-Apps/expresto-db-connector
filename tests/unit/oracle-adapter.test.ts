@@ -28,7 +28,7 @@ import {
   isConnectorError,
   VENDOR_ERROR_CODE,
 } from '../../src/errors';
-import type { AdapterExecuteRequest, NormalizedBind } from '../../src/types';
+import type { AdapterExecuteRequest, DriverAdapter, NormalizedBind } from '../../src/types';
 
 // ---------------------------------------------------------------------------
 // node-oracledb double
@@ -45,6 +45,8 @@ class FakeConnection implements OracleDriverConnection {
   readonly manyCalls: CapturedCall[] = [];
   result: Record<string, unknown> = { rows: [[1]] };
   manyResult: Record<string, unknown> = { rowsAffected: 0 };
+  /** Optional per-call results for executeMany (chunk tests); falls back to manyResult. */
+  manyQueue: Record<string, unknown>[] = [];
   failWith: unknown;
   failManyWith: unknown;
   commits = 0;
@@ -61,7 +63,7 @@ class FakeConnection implements OracleDriverConnection {
   async executeMany(sql: string, binds: unknown, options?: Record<string, unknown>): Promise<Record<string, unknown>> {
     this.manyCalls.push({ sql, binds, options });
     if (this.failManyWith !== undefined) throw this.failManyWith;
-    return this.manyResult;
+    return this.manyQueue.length > 0 ? (this.manyQueue.shift() as Record<string, unknown>) : this.manyResult;
   }
 
   async commit(): Promise<void> {
@@ -87,6 +89,7 @@ class FakePool implements OracleDriverPool {
   // adapter acquires a new session per autocommit execution)
   result: Record<string, unknown> = { rows: [[1]] };
   manyResult: Record<string, unknown> = { rowsAffected: 0 };
+  manyQueue: Record<string, unknown>[] = [];
   failWith: unknown;
   failManyWith: unknown;
 
@@ -95,6 +98,7 @@ class FakePool implements OracleDriverPool {
     conn.pool = this;
     conn.result = this.result;
     conn.manyResult = this.manyResult;
+    conn.manyQueue = this.manyQueue;
     conn.failWith = this.failWith;
     conn.failManyWith = this.failManyWith;
     this.connections.push(conn);
@@ -644,29 +648,31 @@ describe('oracle adapter: P5 dialect pins (savepoint/isolation SQL over the fake
   });
 });
 
-describe('executeMany array DML (criterion 2, offline half)', () => {
+describe('executeMany unified via the core (roadmap P6, criterion 2, offline half)', () => {
   it('short-circuits an empty batch without a roundtrip', async () => {
     const client = makeFakeClient();
     const adapter = createOracleAdapter(baseOptions(), { client });
-    const result = await adapter.executeMany('INSERT INTO t VALUES (:a)', []);
-    expect(result.rowCount).toBe(0);
+    const conn = createConnection(adapter);
+    const result = await conn.executeMany('INSERT INTO t VALUES (:a)', []);
+    expect(result).toEqual({ rowCount: 0 });
     expect(client.pools).toHaveLength(0);
   });
 
   it('lets the vendor infer bindDefs for plain IN rows and maps rowsAffected to rowCount', async () => {
     const client = makeFakeClient();
     const adapter = createOracleAdapter(baseOptions(), { client });
-    await adapter.execute(request({ sql: 'SELECT 1 FROM DUAL' }));
+    const conn = createConnection(adapter);
+    await conn.execute('SELECT 1 FROM DUAL');
     const pool = client.pools[0] as FakePool;
     pool.manyResult = { rowsAffected: 3 };
-    const result = await adapter.executeMany('INSERT INTO t VALUES (:a, :b)', [
+    const result = await conn.executeMany('INSERT INTO t VALUES (:a, :b)', [
       { a: 1, b: 'one' },
       { a: 2, b: 'two' },
       { a: 3, b: 'three' },
     ]);
     expect(result.rowCount).toBe(3);
-    const conn = pool.connections.at(-1) as FakeConnection;
-    const call = conn.manyCalls[0] as CapturedCall;
+    const fconn = pool.connections.at(-1) as FakeConnection;
+    const call = fconn.manyCalls[0] as CapturedCall;
     expect(call.binds).toEqual([
       { a: 1, b: 'one' },
       { a: 2, b: 'two' },
@@ -676,18 +682,32 @@ describe('executeMany array DML (criterion 2, offline half)', () => {
     expect(call.options).toMatchObject({ autoCommit: true });
   });
 
+  it('reports the batch row count on before-execute (event seam, P6)', async () => {
+    const client = makeFakeClient();
+    const adapter = createOracleAdapter(baseOptions(), { client });
+    const conn = createConnection(adapter);
+    await conn.execute('SELECT 1 FROM DUAL');
+    const pool = client.pools[0] as FakePool;
+    pool.manyResult = { rowsAffected: 2 };
+    const seen: { rowCount?: number; bindCount: number }[] = [];
+    conn.on('before-execute', (event) => seen.push({ rowCount: event.rowCount, bindCount: event.bindCount }));
+    await conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }, { a: 2 }]);
+    expect(seen).toEqual([{ rowCount: 2, bindCount: 1 }]);
+  });
+
   it('builds named bindDefs with a derived maxSize for STRING IN binds when types are declared', async () => {
     const client = makeFakeClient();
     const adapter = createOracleAdapter(baseOptions(), { client });
-    await adapter.execute(request({ sql: 'SELECT 1 FROM DUAL' }));
+    const conn = createConnection(adapter);
+    await conn.execute('SELECT 1 FROM DUAL');
     const pool = client.pools[0] as FakePool;
     pool.manyResult = { rowsAffected: 2 };
-    await adapter.executeMany('INSERT INTO t VALUES (:id, :name)', [
+    await conn.executeMany('INSERT INTO t VALUES (:id, :name)', [
       { id: { val: 1, type: 'number' }, name: 'short' },
       { id: { val: 2, type: 'number' }, name: 'viel-länger-ü' },
     ]);
-    const conn = pool.connections.at(-1) as FakeConnection;
-    const call = conn.manyCalls[0] as CapturedCall;
+    const fconn = pool.connections.at(-1) as FakeConnection;
+    const call = fconn.manyCalls[0] as CapturedCall;
     const defs = (call.options as Record<string, Record<string, unknown>>).bindDefs as Record<string, Record<string, unknown>>;
     expect(defs['id']).toEqual({ dir: 3001, type: 2002 });
     expect(defs['name']?.dir).toBe(3001);
@@ -695,55 +715,209 @@ describe('executeMany array DML (criterion 2, offline half)', () => {
     expect(defs['name']?.maxSize).toBe(Buffer.byteLength('viel-länger-ü', 'utf8'));
   });
 
-  it('maps batchErrors entries to connector errors and transposes named outBinds', async () => {
+  it('maps batchErrors entries to connector errors with the row index and transposes named outBinds', async () => {
     const client = makeFakeClient();
     const adapter = createOracleAdapter(baseOptions(), { client });
-    await adapter.execute(request({ sql: 'SELECT 1 FROM DUAL' }));
+    const conn = createConnection(adapter);
+    await conn.execute('SELECT 1 FROM DUAL');
     const pool = client.pools[0] as FakePool;
     pool.manyResult = {
       rowsAffected: 1,
       batchErrors: [Object.assign(new Error('ORA-00001: unique constraint violated'), { code: 'ORA-00001', offset: 1 })],
       outBinds: [{ o: 2 }, { o: 4 }],
     };
-    const result = await adapter.executeMany(
+    const result = await conn.executeMany(
       'BEGIN p(:n, :o); END;',
       [
         { n: { val: 1, type: 'number' }, o: { val: null, dir: 'out', type: 'number' } },
         { n: { val: 2, type: 'number' }, o: { val: null, dir: 'out', type: 'number' } },
       ],
-      { batchErrors: true },
+      { perRowErrors: true },
     );
-    expect(result.batchErrors?.[0]).toMatchObject({ code: VENDOR_ERROR_CODE, vendorCode: 'ORA-00001' });
+    expect(result.batchErrors?.[0]).toMatchObject({
+      code: VENDOR_ERROR_CODE,
+      vendorCode: 'ORA-00001',
+      rowIndex: 1, // vendor `offset` mapped to the global row index
+    });
     expect(result.outBinds).toEqual({ o: [2, 4] });
-    const conn = pool.connections.at(-1) as FakeConnection;
-    expect(conn.manyCalls[0]?.options).toMatchObject({ batchErrors: true });
+    const fconn = pool.connections.at(-1) as FakeConnection;
+    expect(fconn.manyCalls[0]?.options).toMatchObject({ batchErrors: true });
+  });
+
+  it('keeps row indexes global across chunks (chunkSize 2 over 3 rows)', async () => {
+    const client = makeFakeClient();
+    const adapter = createOracleAdapter(baseOptions(), { client });
+    const conn = createConnection(adapter);
+    await conn.execute('SELECT 1 FROM DUAL');
+    const pool = client.pools[0] as FakePool;
+    pool.manyQueue = [
+      { rowsAffected: 2 },
+      {
+        rowsAffected: 0,
+        batchErrors: [Object.assign(new Error('ORA-00001: unique constraint violated'), { code: 'ORA-00001', offset: 0 })],
+      },
+    ];
+    const result = await conn.executeMany(
+      'INSERT INTO t VALUES (:id)',
+      [{ id: 1 }, { id: 2 }, { id: 3 }],
+      { perRowErrors: true, chunkSize: 2 },
+    );
+    const fconn = pool.connections.at(-1) as FakeConnection;
+    expect(fconn.manyCalls.map((call) => (call.binds as unknown[]).length)).toEqual([2, 1]);
+    expect(result.batchErrors?.[0]?.rowIndex).toBe(2); // chunk-local offset 0 + 2 rows before
   });
 
   it('commits valid batchErrors rows itself (vendor never autocommits a batchErrors run)', async () => {
     const client = makeFakeClient();
     const adapter = createOracleAdapter(baseOptions(), { client });
-    await adapter.execute(request({ sql: 'SELECT 1 FROM DUAL' }));
+    const conn = createConnection(adapter);
+    await conn.execute('SELECT 1 FROM DUAL');
     const pool = client.pools[0] as FakePool;
     pool.manyResult = {
       rowsAffected: 1,
       batchErrors: [Object.assign(new Error('ORA-00001: unique constraint violated'), { code: 'ORA-00001' })],
     };
-    await adapter.executeMany(
+    await conn.executeMany(
       'INSERT INTO t VALUES (:id)',
       [{ id: { val: 1, type: 'number' } }, { id: { val: 2, type: 'number' } }],
-      { batchErrors: true },
+      { perRowErrors: true },
     );
-    const conn = pool.connections.at(-1) as FakeConnection;
-    expect(conn.commits).toBe(1); // the connector commits the valid rows itself
+    const fconn = pool.connections.at(-1) as FakeConnection;
+    expect(fconn.commits).toBe(1); // the connector commits the valid rows itself
     expect(adapter.connectionsInUse()).toBe(0); // and only then releases
   });
 
   it('holds the transaction session for autoCommit:false batches', async () => {
     const client = makeFakeClient();
     const adapter = createOracleAdapter(baseOptions(), { client });
-    await adapter.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }], { autoCommit: false });
+    const conn = createConnection(adapter);
+    await conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }], { autoCommit: false });
     expect(adapter.connectionsInUse()).toBe(1);
     await adapter.rollback();
     expect(adapter.connectionsInUse()).toBe(0);
+  });
+
+  it('runs the explicit rowByRow escape hatch on the normal execute path (executeMany never called)', async () => {
+    const client = makeFakeClient();
+    const adapter = createOracleAdapter(baseOptions(), { client });
+    const conn = createConnection(adapter);
+    const result = await conn.executeMany(
+      'INSERT INTO t VALUES (:a)',
+      [{ a: 1 }, { a: 2 }, { a: 3 }],
+      { rowByRow: true },
+    );
+    const pool = client.pools[0] as FakePool;
+    const fconn = pool.connections.at(-1) as FakeConnection;
+    expect(fconn.manyCalls).toHaveLength(0);
+    // autocommit acquires a fresh session per execute: the three rows land
+    // on three connections; none of them may touch the vendor executeMany
+    expect(pool.connections.flatMap((c) => c.manyCalls)).toHaveLength(0);
+    expect(pool.connections.reduce((sum, c) => sum + c.calls.length, 0)).toBe(3);
+    expect(result.dmlRowCounts).toEqual([1, 1, 1]); // fake execute returns one row per call
+    expect(result.rowCount).toBe(3);
+  });
+
+  it('stamps the failing row index on a rowByRow abort', async () => {
+    const client = makeFakeClient();
+    const adapter = createOracleAdapter(baseOptions(), { client });
+    const conn = createConnection(adapter);
+    await conn.execute('SELECT 1 FROM DUAL'); // warm up the pool
+    const pool = client.pools[0] as FakePool;
+    pool.failWith = Object.assign(new Error('ORA-00001: boom'), { code: 'ORA-00001' });
+    let captured: ConnectorError | undefined;
+    try {
+      await conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }], { rowByRow: true });
+    } catch (error) {
+      captured = error as ConnectorError;
+    }
+    expect(captured).toBeInstanceOf(ConnectorError);
+    expect(captured?.code).toBe(VENDOR_ERROR_CODE);
+    expect(captured?.rowIndex).toBe(0);
+  });
+
+  it('refuses with batch-unsupported when the adapter has no batch primitive (no silent degradation)', async () => {
+    const client = makeFakeClient();
+    const full = createOracleAdapter(baseOptions(), { client });
+    // minimal DriverAdapter double: same driver/capabilities, no batch primitive
+    const stripped: DriverAdapter = {
+      driver: full.driver,
+      capabilities: full.capabilities,
+      execute: (request) => full.execute(request),
+      close: () => full.close(),
+    };
+    const conn = createConnection(stripped);
+    await expect(conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }])).rejects.toMatchObject({
+      name: 'ConnectorError',
+      code: 'batch-unsupported',
+    });
+    // the explicit escape hatch still works on the very same connection
+    await conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }], { rowByRow: true });
+    const pool = client.pools[0] as FakePool;
+    expect(pool.connections.flatMap((c) => c.manyCalls)).toHaveLength(0);
+  });
+
+  it('checks every row strictly BEFORE the roundtrip (row 2 violation, zero vendor calls)', async () => {
+    const client = makeFakeClient();
+    const adapter = createOracleAdapter(baseOptions(), { client });
+    const conn = createConnection(adapter);
+    await conn.execute('SELECT 1 FROM DUAL');
+    const pool = client.pools[0] as FakePool;
+    await expect(
+      conn.executeMany('INSERT INTO t VALUES (:a, :b)', [
+        { a: 1, b: 2 },
+        { a: 1 }, // missing :b
+      ]),
+    ).rejects.toMatchObject({ name: 'ConnectorContractError', code: 'unknown-placeholder' });
+    expect(pool.connections.at(-1)?.manyCalls ?? []).toHaveLength(0);
+  });
+
+  it('emits each duplicate normalization warning once per call, not once per row', async () => {
+    const client = makeFakeClient();
+    const adapter = createOracleAdapter(baseOptions(), { client });
+    const conn = createConnection(adapter);
+    await conn.execute('SELECT 1 FROM DUAL');
+    const pool = client.pools[0] as FakePool;
+    pool.manyResult = { rowsAffected: 3 };
+    const warnings: string[] = [];
+    conn.on('warning', (event) => warnings.push(event.code));
+    await conn.executeMany(
+      'INSERT INTO t VALUES (:a)',
+      [{ a: 1, extra: 'x' }, { a: 2, extra: 'y' }, { a: 3, extra: 'z' }],
+      { extraBinds: 'ignore' },
+    );
+    expect(warnings).toEqual(['extra-binds-ignored']);
+  });
+
+  it('passes vendorOptions through to the vendor executeMany unfiltered', async () => {
+    const client = makeFakeClient();
+    const adapter = createOracleAdapter(baseOptions(), { client });
+    const conn = createConnection(adapter);
+    await conn.execute('SELECT 1 FROM DUAL');
+    const pool = client.pools[0] as FakePool;
+    pool.manyResult = { rowsAffected: 1 };
+    await conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }], {
+      vendorOptions: { tag: 'p6-passthrough' },
+    });
+    const fconn = pool.connections.at(-1) as FakeConnection;
+    expect(fconn.manyCalls[0]?.options).toMatchObject({ tag: 'p6-passthrough', autoCommit: true });
+  });
+
+  it('rejects contradictory and malformed options with TypeErrors before any roundtrip', async () => {
+    const client = makeFakeClient();
+    const adapter = createOracleAdapter(baseOptions(), { client });
+    const conn = createConnection(adapter);
+    await expect(
+      conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }], { perRowErrors: true, rowByRow: true }),
+    ).rejects.toBeInstanceOf(TypeError);
+    await expect(
+      conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }], { chunkSize: 0 }),
+    ).rejects.toBeInstanceOf(TypeError);
+    await expect(
+      conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }], { chunkSize: 1.5 }),
+    ).rejects.toBeInstanceOf(TypeError);
+    await expect(
+      conn.executeMany('INSERT INTO t VALUES (:a)', { a: 1 } as unknown as never[]),
+    ).rejects.toBeInstanceOf(TypeError);
+    expect(client.pools).toHaveLength(0);
   });
 });

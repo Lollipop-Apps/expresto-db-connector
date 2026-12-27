@@ -39,8 +39,8 @@ describe.skipIf(target === undefined)('integration: shop corpus (mariadb)', () =
     const conn = createConnection(adapter);
     return {
       conn,
-      // adapter-level seams until P6 unifies executeMany and tx control
-      batch: (sql, rows) => adapter.executeMany(sql, rows),
+      // array DML on the unified core entry (P6); tx end stays an adapter seam
+      batch: (sql, rows) => conn.executeMany(sql, rows),
       commitTx: () => adapter.commit(),
       rollbackTx: () => adapter.rollback(),
     };

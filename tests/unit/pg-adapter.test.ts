@@ -8,7 +8,7 @@
  * normalization and the executeMany loop semantics.
  */
 import { describe, expect, it } from 'vitest';
-import { createPgAdapter } from '../../src/adapters/pg';
+import { createPgAdapter, PG_MAX_BIND_PARAMS, pgBatchChunkRows } from '../../src/adapters/pg';
 import type {
   PgAdapter,
   PgAdapterOptions,
@@ -20,6 +20,7 @@ import type {
   PgQueryConfig,
 } from '../../src/adapters/pg';
 import { CAPABILITY_MATRIX } from '../../src/capabilities';
+import { createConnection } from '../../src/connection';
 import { isConnectorError } from '../../src/errors';
 import type {
   AdapterExecuteRequest,
@@ -638,46 +639,114 @@ describe('pg adapter: catalog-backed metadata normalization', () => {
 });
 
 // ---------------------------------------------------------------------------
-// executeMany (prepared loop, abort-on-first-error)
+// executeMany (roadmap P6): chunked multi-row VALUES + prepared-loop fallback
 // ---------------------------------------------------------------------------
 
-describe('pg adapter: executeMany loop (batch seam until P6)', () => {
-  it('runs an atomic autocommit batch: BEGIN, loop, COMMIT, summed rowCount', async () => {
+describe('pg adapter: executeMany unified via the core (roadmap P6)', () => {
+  it('INSERT lands as ONE multi-row VALUES statement inside BEGIN/COMMIT', async () => {
     const { adapter, pool } = makeAdapter();
-    const result = await adapter.executeMany('INSERT INTO t VALUES (:a, :b)', [
+    const conn = createConnection(adapter);
+    const result = await conn.executeMany('INSERT INTO t VALUES (:a, :b)', [
       { a: 1, b: 2 },
       { a: 3, b: 4 },
     ]);
-    expect(result.rowCount).toBe(2);
-    const texts = pool.clients[0]!.texts();
-    expect(texts).toEqual([
+    const client = pool.clients[0]!;
+    expect(client.texts()).toEqual([
       'BEGIN',
-      'INSERT INTO t VALUES ($1, $2)',
-      'INSERT INTO t VALUES ($1, $2)',
+      'INSERT INTO t VALUES ($1, $2), ($3, $4)',
       'COMMIT',
     ]);
+    // row-major parameter order matching the renumbered placeholders
+    expect(client.calls[1]!.values).toEqual([1, 2, 3, 4]);
+    expect(result.rowCount).toBe(1); // fake reports one affected row per statement
     expect(adapter.connectionsInUse()).toBe(0);
     await adapter.close();
   });
 
-  it('rolls the whole batch back at the first failing row (abort-on-first-error)', async () => {
+  it('RETURNING survives the rewrite', async () => {
+    const { adapter, pool } = makeAdapter();
+    const conn = createConnection(adapter);
+    await conn.executeMany('INSERT INTO t VALUES (:a) RETURNING id', [{ a: 1 }, { a: 2 }]);
+    expect(pool.clients[0]!.texts()[1]).toBe('INSERT INTO t VALUES ($1), ($2) RETURNING id');
+    await adapter.close();
+  });
+
+  it('string literals in the tuple are copied byte-exact, only placeholders renumber', async () => {
+    const { adapter, pool } = makeAdapter();
+    const conn = createConnection(adapter);
+    await conn.executeMany("INSERT INTO t VALUES (:a, 'unbalanced ) paren')", [{ a: 1 }, { a: 2 }]);
+    expect(pool.clients[0]!.texts()[1]).toBe(
+      "INSERT INTO t VALUES ($1, 'unbalanced ) paren'), ($2, 'unbalanced ) paren')",
+    );
+    expect(pool.clients[0]!.calls[1]!.values).toEqual([1, 2]);
+    await adapter.close();
+  });
+
+  it('chunkSize splits into one multi-row statement per chunk', async () => {
+    const { adapter, pool } = makeAdapter();
+    const conn = createConnection(adapter);
+    await conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }, { a: 2 }, { a: 3 }], {
+      chunkSize: 2,
+    });
+    expect(pool.clients[0]!.texts()).toEqual([
+      'BEGIN',
+      'INSERT INTO t VALUES ($1), ($2)',
+      'INSERT INTO t VALUES ($1)',
+      'COMMIT',
+    ]);
+    // the remainder chunk is a one-row statement with its own text (and
+    // therefore its own prepared name); values show the chunk boundary
+    expect(pool.clients[0]!.calls[1]!.values).toEqual([1, 2]);
+    expect(pool.clients[0]!.calls[2]!.values).toEqual([3]);
+    await adapter.close();
+  });
+
+  it('non-INSERT statements take the prepared loop with BEGIN/COMMIT around', async () => {
+    const { adapter, pool } = makeAdapter();
+    const conn = createConnection(adapter);
+    const result = await conn.executeMany('UPDATE t SET a = :a WHERE b = :b', [
+      { a: 1, b: 2 },
+      { a: 3, b: 4 },
+    ]);
+    expect(result.rowCount).toBe(2);
+    expect(pool.clients[0]!.texts()).toEqual([
+      'BEGIN',
+      'UPDATE t SET a = $1 WHERE b = $2',
+      'UPDATE t SET a = $1 WHERE b = $2',
+      'COMMIT',
+    ]);
+    await adapter.close();
+  });
+
+  it('the loop path aborts at the first failing row and stamps its rowIndex', async () => {
     const { adapter, pool } = makeAdapter();
     const client = new FakeClient();
     pool.pushClient(client);
-    let inserts = 0;
+    let updates = 0;
     client.behavior = (config) => {
-      if (config.text.startsWith('INSERT')) {
-        inserts += 1;
-        if (inserts === 2) throw Object.assign(new Error('dup'), { code: '23505' });
+      if (config.text.startsWith('UPDATE')) {
+        updates += 1;
+        if (updates === 2) throw Object.assign(new Error('dup'), { code: '23505' });
       }
       return { rows: [], rowCount: 1 };
     };
-    const error = (await adapter
-      .executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }, { a: 1 }, { a: 2 }])
-      .catch((caught: unknown) => caught)) as { code: string; vendorCode: string };
+    const conn = createConnection(adapter);
+    const error = (await conn
+      .executeMany('UPDATE t SET a = :a WHERE b = :b', [
+        { a: 1, b: 1 },
+        { a: 2, b: 2 },
+        { a: 3, b: 3 },
+      ])
+      .catch((caught: unknown) => caught)) as { code: string; vendorCode: string; rowIndex?: number };
     expect(error.code).toBe('vendor-error');
     expect(error.vendorCode).toBe('23505');
-    expect(client.texts()).toEqual(['BEGIN', 'INSERT INTO t VALUES ($1)', 'INSERT INTO t VALUES ($1)', 'ROLLBACK']);
+    expect(error.rowIndex).toBe(1); // the loop knows exactly which row failed
+    expect(client.texts()).toEqual([
+      'BEGIN',
+      'UPDATE t SET a = $1 WHERE b = $2',
+      'UPDATE t SET a = $1 WHERE b = $2',
+      'ROLLBACK',
+    ]);
     expect(client.released).toBe(true);
     await adapter.close();
   });
@@ -693,7 +762,8 @@ describe('pg adapter: executeMany loop (batch seam until P6)', () => {
       }
       return { rows: [], rowCount: 1 };
     };
-    const error = (await adapter
+    const conn = createConnection(adapter);
+    const error = (await conn
       .executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }])
       .catch((caught: unknown) => caught)) as { code: string; vendorCode: string; cause: unknown };
     expect(isConnectorError(error)).toBe(true);
@@ -707,7 +777,8 @@ describe('pg adapter: executeMany loop (batch seam until P6)', () => {
 
   it('empty rows means no roundtrip (JDBC parity)', async () => {
     const { adapter, pool } = makeAdapter();
-    const result = await adapter.executeMany('INSERT INTO t VALUES (:a)', []);
+    const conn = createConnection(adapter);
+    const result = await conn.executeMany('INSERT INTO t VALUES (:a)', []);
     expect(result.rowCount).toBe(0);
     expect(pool.clients).toHaveLength(0);
     await adapter.close();
@@ -715,34 +786,74 @@ describe('pg adapter: executeMany loop (batch seam until P6)', () => {
 
   it('autoCommit:false joins the held transaction and stays open', async () => {
     const { adapter, pool } = makeAdapter();
-    const result = await adapter.executeMany(
+    const conn = createConnection(adapter);
+    const result = await conn.executeMany(
       'INSERT INTO t VALUES (:a)',
       [{ a: 1 }, { a: 2 }],
       { autoCommit: false },
     );
-    expect(result.rowCount).toBe(2);
-    expect(pool.clients[0]!.texts()).toEqual(['BEGIN', 'INSERT INTO t VALUES ($1)', 'INSERT INTO t VALUES ($1)']);
+    expect(result.rowCount).toBe(1);
+    expect(pool.clients[0]!.texts()).toEqual(['BEGIN', 'INSERT INTO t VALUES ($1), ($2)']);
     await adapter.commit();
     expect(pool.clients[0]!.texts().at(-1)).toBe('COMMIT');
     expect(adapter.connectionsInUse()).toBe(0);
     await adapter.close();
   });
 
-  it('rejects non-array rows and OUT binds per row', async () => {
-    const { adapter } = makeAdapter();
-    await expect(adapter.executeMany('INSERT INTO t VALUES (:a)', 'nope' as never)).rejects.toThrowError(TypeError);
-    await expect(
-      adapter.executeMany('CALL p(:o)', [{ o: { dir: 'out', type: 'number' } }]),
-    ).rejects.toThrowError(/OUT\/INOUT/);
+  it('respects the int16 Bind limit: chunk math and hard refusal past 65535 params/row', async () => {
+    // pure math pins (roadmap section 5 int16 fact)
+    expect(PG_MAX_BIND_PARAMS).toBe(65535);
+    expect(pgBatchChunkRows(3, undefined)).toBe(21845);
+    expect(pgBatchChunkRows(3, 1000)).toBe(1000); // caller may shrink
+    expect(pgBatchChunkRows(3, 1_000_000)).toBe(21845); // but never widen
+    expect(pgBatchChunkRows(65535, undefined)).toBe(1);
+    expect(pgBatchChunkRows(0, undefined)).toBe(Infinity); // static tuple: no parameters
+
+    // a single row beyond the protocol bound: no mechanism can express it
+    const { adapter, pool } = makeAdapter();
+    const conn = createConnection(adapter);
+    const sql = `INSERT INTO t VALUES (${Array.from({ length: 65536 }, () => '?').join(', ')})`;
+    const row = Array.from({ length: 65536 }, (_, i) => i);
+    await expect(conn.executeMany(sql, [row])).rejects.toMatchObject({
+      code: 'batch-parameter-limit',
+    });
+    expect(pool.clients).toHaveLength(0); // refused before the roundtrip
     await adapter.close();
   });
 
-  it('core strictness runs per row (unknown placeholder rejected before any roundtrip)', async () => {
+  it('rejects malformed rows, OUT binds and perRowErrors (matrix: abort-on-first-error)', async () => {
     const { adapter, pool } = makeAdapter();
+    const conn = createConnection(adapter);
+    await expect(conn.executeMany('INSERT INTO t VALUES (:a)', 'nope' as never)).rejects.toThrowError(TypeError);
     await expect(
-      adapter.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }, { a: 2, b: 3 }]),
+      conn.executeMany('CALL p(:o)', [{ o: { val: null, dir: 'out', type: 'number' } }]),
+    ).rejects.toMatchObject({ code: 'unsupported-out-param' });
+    await expect(
+      conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }], { perRowErrors: true }),
+    ).rejects.toMatchObject({ code: 'unsupported-per-row-errors' });
+    expect(pool.clients).toHaveLength(0);
+    await adapter.close();
+  });
+
+  it('core strictness runs per row before any roundtrip', async () => {
+    const { adapter, pool } = makeAdapter();
+    const conn = createConnection(adapter);
+    await expect(
+      conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }, { a: 2, b: 3 }]),
     ).rejects.toThrowError(/missing-placeholder|bind key/);
     expect(pool.clients).toHaveLength(0);
+    await adapter.close();
+  });
+
+  it('rowByRow escape hatch: single-row executes, no VALUES rewrite, no batch BEGIN', async () => {
+    const { adapter, pool } = makeAdapter();
+    const conn = createConnection(adapter);
+    await conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }, { a: 2 }], { rowByRow: true });
+    const texts = pool.clients.flatMap((client) => client.texts());
+    expect(texts).toEqual([
+      'INSERT INTO t VALUES ($1)',
+      'INSERT INTO t VALUES ($1)',
+    ]);
     await adapter.close();
   });
 });

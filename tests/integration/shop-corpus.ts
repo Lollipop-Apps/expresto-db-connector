@@ -2,7 +2,7 @@
  * Shared DDL/DML corpus for the `shop` model (roadmap T1,
  * docs/test-data-model.md): the ten corpus steps, identical assertions
  * on every driver, executed through the connector contract only
- * (`:name` binds, the adapter-level `executeMany` seam, the unified
+ * (`:name` binds, the unified `Connection.executeMany` since P6, the unified
  * error family). Vendor-specific SQL lives exclusively in the dialect
  * resource `shop-dialects.json` - nowhere else.
  *
@@ -34,7 +34,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { captureError, tryExecute } from '../harness/live-suite';
-import type { Bindings, Connection, ResultSet } from '../../src/types';
+import type { Bindings, Connection, ExecuteManyResult } from '../../src/types';
 import rawShopDialects from './shop-dialects.json';
 
 export type ShopDriver = 'oracle' | 'pg' | 'mariadb';
@@ -99,20 +99,17 @@ export const SHOP_DIALECTS: Record<ShopDriver, ShopDialect> = Object.fromEntries
   ]),
 ) as Record<ShopDriver, ShopDialect>;
 
-/** Batch result of the adapter seam: ResultSet plus per-row counts when reported. */
-export interface ShopBatchResult extends ResultSet {
-  /** Per-row affected counts when the vendor reports them (P6 will unify). */
-  dmlRowCounts?: number[];
-}
+/** Batch result of the unified core entry (roadmap P6, docs/contract.md). */
+export type ShopBatchResult = ExecuteManyResult;
 
 /**
- * What a driver lane must provide: a contract connection plus the two
- * adapter-level seams the corpus needs before P6 unifies them (native
- * array batch, transaction end primitives).
+ * What a driver lane must provide: a contract connection plus the
+ * remaining adapter-level seams the corpus needs (transaction end
+ * primitives); array DML runs on the unified `Connection.executeMany`.
  */
 export interface ShopContext {
   conn: Connection;
-  /** Array DML on the adapter's batch seam (unified in roadmap P6). */
+  /** Array DML through the unified core entry (roadmap P6). */
   batch(sql: string, rows: readonly Bindings[]): Promise<ShopBatchResult>;
   /** End the held autoCommit:false transaction by committing. */
   commitTx(): Promise<void>;

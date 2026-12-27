@@ -165,6 +165,12 @@ describe.skipIf(target === undefined)('integration: oracle (thin mode)', () => {
   });
 
   it('executes array DML via the unified executeMany (native batch)', async () => {
+    // Vendor fact (oracledb 26 thin, live): executeMany reports per-row
+    // counts only when the caller asks for them (dmlRowCounts option,
+    // off by default for performance). The contract keeps dmlRowCounts
+    // optional - "where the vendor reports them" (docs/contract.md) -
+    // so this live suite opts in through the sanctioned vendorOptions
+    // passthrough, which doubles as the batch-path passthrough proof.
     const result = await conn.executeMany(
       `INSERT INTO ${TABLE} (id, name) VALUES (:id, :name)`,
       [
@@ -172,6 +178,7 @@ describe.skipIf(target === undefined)('integration: oracle (thin mode)', () => {
         { id: 11, name: 'eleven' },
         { id: 12, name: 'twelve' },
       ],
+      { vendorOptions: { dmlRowCounts: true } },
     );
     expect(result.rowCount).toBe(3);
     expect(result.dmlRowCounts).toEqual([1, 1, 1]);

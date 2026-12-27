@@ -1,3 +1,10 @@
+---
+title: PostgreSQL adapter (P4)
+description: The pg adapter on the unified contract - :name bind translation, per-client prepared cache, client-scoped transactions and the numeric fidelity rule.
+group: Adapters
+order: 30
+full: true
+---
 # PostgreSQL adapter (P4)
 
 The pg adapter maps the vendor-neutral core contract (docs/contract.md)

@@ -28,6 +28,7 @@ import type { ConnectionEventName, ConnectionEvents } from './events.js';
 import type {
   AdapterBatchResult,
   Bindings,
+  ColumnMetaData,
   DriverAdapter,
   ExecuteManyOptions,
   ExecuteManyResult,
@@ -200,6 +201,9 @@ export async function runExecuteMany(
   if (rowByRow) {
     const dmlRowCounts: number[] = [];
     let rowCount = 0;
+    const mergedRows: unknown[] = [];
+    let mergedMetaData: ColumnMetaData[] | undefined;
+    let sawRows = false;
     for (let index = 0; index < rows.length; index += 1) {
       let result: ResultSet;
       try {
@@ -215,8 +219,21 @@ export async function runExecuteMany(
       const affected = result.rowCount ?? 0;
       dmlRowCounts.push(affected);
       rowCount += affected;
+      // Review N2: the escape hatch is row-wise `execute`, so result
+      // rows (RETURNING) merge across the rows exactly like the
+      // mechanism paths do; outBinds stay array-DML-only (contract).
+      if (result.rows !== undefined) {
+        sawRows = true;
+        mergedRows.push(...result.rows);
+      }
+      if (mergedMetaData === undefined && result.metaData !== undefined) {
+        mergedMetaData = result.metaData;
+      }
     }
-    return { rowCount, dmlRowCounts };
+    const merged: ExecuteManyResult = { rowCount, dmlRowCounts };
+    if (sawRows) merged.rows = mergedRows;
+    if (mergedMetaData !== undefined) merged.metaData = mergedMetaData;
+    return merged;
   }
 
   // 4. Mechanism path: the adapter implements the mechanism pinned in its
@@ -248,6 +265,8 @@ export async function runExecuteMany(
     });
 
     const result: ExecuteManyResult = { rowCount: batchResult.rowCount };
+    if (batchResult.rows !== undefined) result.rows = batchResult.rows;
+    if (batchResult.metaData !== undefined) result.metaData = batchResult.metaData;
     if (batchResult.dmlRowCounts !== undefined) result.dmlRowCounts = batchResult.dmlRowCounts;
     if (batchResult.batchErrors !== undefined) result.batchErrors = batchResult.batchErrors;
     if (batchResult.outBinds !== undefined) result.outBinds = batchResult.outBinds;

@@ -319,6 +319,15 @@ export interface AdapterBatchRequest {
 export interface AdapterBatchResult {
   /** Total affected rows across all chunks. */
   rowCount: number;
+  /**
+   * Result rows of a result-producing batch (pg `RETURNING`): the vendor
+   * rows of every statement (chunk or loop iteration), concatenated in
+   * execution (row) order. Mechanisms that return no rows (native batch)
+   * leave this undefined (docs/contract.md, result shape).
+   */
+  rows?: unknown[];
+  /** Column metadata of `rows` when the mechanism reports result fields. */
+  metaData?: ColumnMetaData[];
   /** Per-row affected counts when the vendor reports them. */
   dmlRowCounts?: number[];
   /** Per-row failures of a `perRowErrors` run. */

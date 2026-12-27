@@ -194,6 +194,31 @@ describe('executeMany core contract (MemoryAdapter, all three drivers)', () => {
     expect(warnings).toEqual(['out-binds-emulated']);
   });
 
+  it('rows and metaData of the batch primitive reach the ExecuteManyResult (review N2)', async () => {
+    const adapter = new MemoryAdapter('pg');
+    adapter.batchBehavior = (request) => ({
+      rowCount: request.rows.length,
+      rows: request.rows.map((row) => ({ id: row[0]!.val })),
+      metaData: [{ name: 'id', dbTypeName: 'int4' }],
+    });
+    const conn = createConnection(adapter);
+    const result = await conn.executeMany('INSERT INTO t VALUES (:a) RETURNING id', [
+      { a: 1 },
+      { a: 2 },
+    ]);
+    expect(result.rows).toEqual([{ id: 1 }, { id: 2 }]);
+    expect(result.metaData).toEqual([{ name: 'id', dbTypeName: 'int4' }]);
+  });
+
+  it('native-batch primitives without rows keep the batch result rows-free', async () => {
+    const adapter = new MemoryAdapter('oracle'); // default batchBehavior: no rows
+    const conn = createConnection(adapter);
+    const result = await conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }]);
+    expect(result.rowCount).toBe(1);
+    expect('rows' in result).toBe(false);
+    expect('metaData' in result).toBe(false);
+  });
+
   it('vendorOptions travel to the primitive untouched (roadmap rule 6)', async () => {
     const adapter = new MemoryAdapter('oracle');
     const conn = createConnection(adapter);

@@ -381,6 +381,25 @@ class PgAdapterImpl implements PgAdapter {
     const held = !autoCommit;
     const client = held ? await this.acquireTransaction() : await this.acquire();
     let rowCount = 0;
+    // Review N2: RETURNING rows must survive the batch. The vendor rows
+    // of every statement (chunk or loop iteration) concatenate in
+    // execution order into one `rows` array; `metaData` is described
+    // once from the first result that carries fields (same statement
+    // shape throughout). DML-only batches report no rows (pg's empty
+    // arrays still merge to an empty `rows`, mirroring `execute`).
+    const mergedRows: unknown[] = [];
+    let mergedFields: readonly PgField[] | undefined;
+    let sawRows = false;
+    const collectRows = (raw: PgDriverResult): void => {
+      if (raw.rows !== undefined) {
+        sawRows = true;
+        mergedRows.push(...raw.rows);
+      }
+      if (mergedFields === undefined && raw.fields !== undefined && raw.fields.length > 0) {
+        mergedFields = raw.fields;
+      }
+    };
+    let mergedMetaData: ColumnMetaData[] | undefined;
     try {
       if (!held) await runRaw(client, { text: 'BEGIN' });
       if (layout === undefined) {
@@ -392,6 +411,7 @@ class PgAdapterImpl implements PgAdapter {
           try {
             const raw = await this.run(client, translation, values, !held, request.vendorOptions);
             rowCount += typeof raw.rowCount === 'number' ? raw.rowCount : 0;
+            collectRows(raw);
           } catch (error) {
             throw withRowIndex(mapPgError(error), index);
           }
@@ -412,7 +432,13 @@ class PgAdapterImpl implements PgAdapter {
             request.vendorOptions,
           );
           rowCount += typeof raw.rowCount === 'number' ? raw.rowCount : 0;
+          collectRows(raw);
         }
+      }
+      if (mergedFields !== undefined) {
+        // Catalog probes ride the same client, inside the transaction
+        // frame (read-only, cheap and cached like on the execute path).
+        mergedMetaData = await this.describeColumns(client, mergedFields);
       }
       if (!held) await runRaw(client, { text: 'COMMIT' });
     } catch (error) {
@@ -429,7 +455,10 @@ class PgAdapterImpl implements PgAdapter {
       throw mapPgError(error);
     }
     if (!held) await this.release(client);
-    return { rowCount };
+    const result: AdapterBatchResult = { rowCount };
+    if (sawRows) result.rows = mergedRows;
+    if (mergedMetaData !== undefined) result.metaData = mergedMetaData;
+    return result;
   }
 
   async commit(): Promise<void> {
@@ -817,9 +846,10 @@ function matchesWord(text: string, pos: number, word: string): boolean {
 /**
  * Detect the one statement shape the multi-row mechanism can replicate:
  * `INSERT ... VALUES (tuple) [RETURNING ...]` with exactly one top-level
- * VALUES clause and one tuple. Everything else (UPDATE, DELETE,
- * INSERT..SELECT, multi-tuple VALUES, ON CONFLICT, DEFAULT VALUES) is
- * `undefined` and takes the prepared-loop path. The structure scan runs
+ * VALUES clause, one tuple and no placeholder outside that tuple.
+ * Everything else (UPDATE, DELETE, INSERT..SELECT, multi-tuple VALUES,
+ * ON CONFLICT, DEFAULT VALUES, a RETURNING body carrying a placeholder)
+ * is `undefined` and takes the prepared-loop path. The structure scan runs
  * over a copy where literals, comments and quoted identifiers are
  * neutralized to spaces (same length, so offsets survive); the tuple's
  * interior is only ever edited at placeholder token positions, so string
@@ -828,8 +858,12 @@ function matchesWord(text: string, pos: number, word: string): boolean {
  */
 function findMultiRowValuesLayout(sql: string): MultiRowValuesLayout | undefined {
   const masked = Array.from(sql);
+  const placeholders: SqlToken[] = [];
   for (const token of scanSql(sql)) {
-    if (token.kind === 'placeholder') continue;
+    if (token.kind === 'placeholder') {
+      placeholders.push(token);
+      continue;
+    }
     for (let i = token.start; i < token.end; i += 1) masked[i] = ' ';
   }
   const text = masked.join('');
@@ -871,10 +905,18 @@ function findMultiRowValuesLayout(sql: string): MultiRowValuesLayout | undefined
   const tailTrimmed = tail.replace(/^\s+/, '');
   if (tailTrimmed !== '' && !matchesWord(tailTrimmed, 0, 'RETURNING')) return undefined;
 
-  const placeholders = scanSql(sql).filter(
-    (token) => token.kind === 'placeholder' && token.start >= open && token.end <= tupleEnd,
+  // Review N2 (dbconn-p6-2026-12-27): a placeholder OUTSIDE the tuple
+  // (typical: a RETURNING body like `b * $2`) cannot survive tuple
+  // replication - the renumbering only reaches into the tuple, so every
+  // emitted row would read the same statement-wide slot (row 0's value)
+  // while the later rows' values sit unreferenced in the array. Such a
+  // statement is not expressible as multi-row VALUES: report no layout
+  // and let the prepared loop bind each row's own values.
+  const tuplePlaceholders = placeholders.filter(
+    (token) => token.start >= open && token.end <= tupleEnd,
   );
-  return { tupleStart: open, tupleEnd, placeholders };
+  if (tuplePlaceholders.length !== placeholders.length) return undefined;
+  return { tupleStart: open, tupleEnd, placeholders: tuplePlaceholders };
 }
 
 /**

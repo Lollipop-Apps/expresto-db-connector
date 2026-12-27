@@ -20,6 +20,7 @@ import type {
   MariaDbDriverClient,
   MariaDbDriverConnection,
   MariaDbDriverPool,
+  MariaDbDriverResult,
   MariaDbAdapterOptions,
 } from '../../src/adapters/mariadb';
 import {
@@ -48,7 +49,22 @@ function sqlError(errno: number, sqlState: string, code: string, message: string
   return error;
 }
 
-function column(overrides: Partial<MariaDbColumn> & { name: string }): MariaDbColumn {
+// Explicit overrides shape: MariaDbColumn.name is a METHOD (vendor
+// ColumnDef) and the interface carries an index signature, so neither
+// Partial<MariaDbColumn> & { name: string } nor Omit<> type the call
+// sites cleanly (string & (() => string) clash / index-signature collapse).
+interface ColumnOverrides {
+  name: string;
+  columnType?: number;
+  columnLength?: number;
+  flags?: number;
+  scale?: number;
+  type?: string;
+  dataTypeName?: string;
+  collation?: { name?: string; isBinary?: boolean };
+}
+
+function column(overrides: ColumnOverrides): MariaDbColumn {
   const name = overrides.name;
   return {
     name: () => name,
@@ -75,8 +91,8 @@ function okPacket(affectedRows: number): { affectedRows: number } {
 class FakeConnection implements MariaDbDriverConnection {
   readonly commands: MariaDbCommand[] = [];
   readonly batchCommands: MariaDbBatchCommand[] = [];
-  result: unknown = rowsResult([]);
-  batchResult: unknown = [okPacket(1)];
+  result: MariaDbDriverResult = rowsResult([]);
+  batchResult: readonly MariaDbDriverResult[] = [okPacket(1)];
   failWith: unknown;
   failBatchWith: unknown;
   begins = 0;
@@ -85,13 +101,13 @@ class FakeConnection implements MariaDbDriverConnection {
   releases = 0;
   pool: FakePool | undefined;
 
-  async execute(command: MariaDbCommand): Promise<unknown> {
+  async execute(command: MariaDbCommand): Promise<MariaDbDriverResult> {
     this.commands.push(command);
     if (this.failWith !== undefined) throw this.failWith;
     return this.result;
   }
 
-  async batch(command: MariaDbBatchCommand): Promise<unknown> {
+  async batch(command: MariaDbBatchCommand): Promise<readonly MariaDbDriverResult[]> {
     this.batchCommands.push(command);
     if (this.failBatchWith !== undefined) throw this.failBatchWith;
     return this.batchResult;
@@ -119,8 +135,8 @@ class FakePool implements MariaDbDriverPool {
   readonly connections: FakeConnection[] = [];
   private inUse = 0;
   ended = 0;
-  result: unknown = rowsResult([]);
-  batchResult: unknown = [okPacket(1)];
+  result: MariaDbDriverResult = rowsResult([]);
+  batchResult: readonly MariaDbDriverResult[] = [okPacket(1)];
   failWith: unknown;
   failBatchWith: unknown;
 
@@ -160,8 +176,8 @@ class FakePool implements MariaDbDriverPool {
 class FakeClient implements MariaDbDriverClient {
   readonly attrs: Record<string, unknown>[] = [];
   readonly pools: FakePool[] = [];
-  poolResult: unknown = rowsResult([]);
-  poolBatchResult: unknown = [okPacket(1)];
+  poolResult: MariaDbDriverResult = rowsResult([]);
+  poolBatchResult: readonly MariaDbDriverResult[] = [okPacket(1)];
   failWith: unknown;
   failBatchWith: unknown;
 

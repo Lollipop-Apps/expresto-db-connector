@@ -125,6 +125,22 @@ describe('executeMany core contract (MemoryAdapter, all three drivers)', () => {
       expect((error as ConnectorError).rowIndex).toBe(1);
     });
 
+    it(`${driver}: rowByRow merges the per-row result rows into one ResultSet (review N2)`, async () => {
+      const adapter = new MemoryAdapter(driver);
+      adapter.behavior = (request) => ({
+        rowCount: 1,
+        rows: [{ v: request.binds[0]!.val }],
+      });
+      const conn = createConnection(adapter);
+      const result = await conn.executeMany(
+        'INSERT INTO t VALUES (:a) RETURNING v',
+        [{ a: 1 }, { a: 2 }],
+        { rowByRow: true },
+      );
+      expect(result.rowCount).toBe(2);
+      expect(result.rows).toEqual([{ v: 1 }, { v: 2 }]);
+    });
+
     it(`${driver}: an adapter without a batch primitive refuses instead of degrading`, async () => {
       const adapter = new MemoryAdapter(driver);
       adapter.provideBatch = false;

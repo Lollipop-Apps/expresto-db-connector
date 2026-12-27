@@ -642,6 +642,28 @@ describe('pg adapter: catalog-backed metadata normalization', () => {
 // executeMany (roadmap P6): chunked multi-row VALUES + prepared-loop fallback
 // ---------------------------------------------------------------------------
 
+/**
+ * Emulate pg's binding semantics for `... VALUES (tuple)[, ...]
+ * RETURNING b * $k AS scaled` (review N2, dbconn-p6-2026-12-27): pg
+ * evaluates the RETURNING body once per inserted row, but every Bind
+ * parameter is statement-wide - the body always reads `values[k-1]`,
+ * whichever tuple a row came from. The rewriter must therefore never
+ * emit a body placeholder: it would read row 0's value for every row
+ * while the later rows' values sit unreferenced in the array.
+ */
+function pgReturningSemantics(config: PgQueryConfig): PgDriverResult {
+  if (config.text.startsWith(CATALOG_PREFIX)) return { rows: [], rowCount: 0 };
+  const returningAt = config.text.indexOf('RETURNING');
+  if (returningAt < 0) return { rows: [], rowCount: 1 };
+  const valuesAt = config.text.indexOf('VALUES');
+  const tuples =
+    (config.text.slice(valuesAt, returningAt).match(/\(\$\d/g) ?? []).length || 1;
+  const slot = Number(/\$(\d+)/.exec(config.text.slice(returningAt))?.[1] ?? '0');
+  const values = config.values ?? [];
+  const rows = Array.from({ length: tuples }, () => ({ scaled: values[slot - 1] }));
+  return { rows, rowCount: rows.length };
+}
+
 describe('pg adapter: executeMany unified via the core (roadmap P6)', () => {
   it('INSERT lands as ONE multi-row VALUES statement inside BEGIN/COMMIT', async () => {
     const { adapter, pool } = makeAdapter();
@@ -854,6 +876,96 @@ describe('pg adapter: executeMany unified via the core (roadmap P6)', () => {
       'INSERT INTO t VALUES ($1)',
       'INSERT INTO t VALUES ($1)',
     ]);
+    await adapter.close();
+  });
+
+  // --- review N2 (dbconn-p6-2026-12-27): RETURNING body placeholders -------
+
+  it('N2: RETURNING body placeholders bind each row own value, never row 0', async () => {
+    const { adapter, pool } = makeAdapter();
+    const client = new FakeClient();
+    client.behavior = pgReturningSemantics;
+    pool.pushClient(client);
+    const conn = createConnection(adapter);
+    await conn.executeMany('INSERT INTO t (a) VALUES (:a) RETURNING b * :f AS scaled', [
+      { a: 1, f: 10 },
+      { a: 2, f: 20 },
+    ]);
+    const inserts = client.calls.filter((call) => call.text.includes('INSERT'));
+    // What pg would emit for the statement(s) actually issued: every
+    // inserted row must see its own f. The multi-row rewrite binds the
+    // body to $2 for BOTH rows (10 twice) while row 1's f sits as an
+    // unreferenced $4 in the values array.
+    const emitted = inserts.flatMap((call) => pgReturningSemantics(call).rows ?? []);
+    expect(emitted).toEqual([{ scaled: 10 }, { scaled: 20 }]);
+    await adapter.close();
+  });
+
+  it('N2: RETURNING body placeholders reroute the batch to the prepared loop', async () => {
+    const { adapter, pool } = makeAdapter();
+    const conn = createConnection(adapter);
+    await conn.executeMany('INSERT INTO t (a) VALUES (:a) RETURNING b * :f AS scaled', [
+      { a: 1, f: 10 },
+      { a: 2, f: 20 },
+    ]);
+    const client = pool.clients[0]!;
+    expect(client.texts()).toEqual([
+      'BEGIN',
+      'INSERT INTO t (a) VALUES ($1) RETURNING b * $2 AS scaled',
+      'INSERT INTO t (a) VALUES ($1) RETURNING b * $2 AS scaled',
+      'COMMIT',
+    ]);
+    // per-row binding: each execution carries its own f
+    expect(client.calls[1]!.values).toEqual([1, 10]);
+    expect(client.calls[2]!.values).toEqual([2, 20]);
+    await adapter.close();
+  });
+
+  it('N2: loop-path RETURNING rows merge into one ResultSet in row order', async () => {
+    const { adapter, pool } = makeAdapter();
+    const client = new FakeClient();
+    client.behavior = pgReturningSemantics;
+    pool.pushClient(client);
+    const conn = createConnection(adapter);
+    const result = await conn.executeMany(
+      'INSERT INTO t (a) VALUES (:a) RETURNING b * :f AS scaled',
+      [
+        { a: 1, f: 10 },
+        { a: 2, f: 20 },
+      ],
+    );
+    expect(result.rows).toEqual([{ scaled: 10 }, { scaled: 20 }]);
+    expect(result.rowCount).toBe(2);
+    await adapter.close();
+  });
+
+  it('N2: multi-row RETURNING rows merge across chunks and the hot path stays single-statement', async () => {
+    const { adapter, pool } = makeAdapter();
+    const client = new FakeClient();
+    let nextId = 1;
+    client.behavior = (config) => {
+      if (config.text.startsWith(CATALOG_PREFIX)) return { rows: [], rowCount: 0 };
+      const returningAt = config.text.indexOf('RETURNING');
+      if (returningAt < 0) return { rows: [], rowCount: 1 };
+      const tuples = (config.text.slice(0, returningAt).match(/\(\$\d/g) ?? []).length || 1;
+      const rows = Array.from({ length: tuples }, () => ({ id: nextId++ }));
+      return { rows, rowCount: tuples };
+    };
+    pool.pushClient(client);
+    const conn = createConnection(adapter);
+    const result = await conn.executeMany(
+      'INSERT INTO t VALUES (:a) RETURNING id',
+      [{ a: 1 }, { a: 2 }, { a: 3 }],
+      { chunkSize: 2 },
+    );
+    // hot path pin: no placeholder outside the tuple, so the rewrite
+    // must NOT degrade to the loop - still one statement per chunk
+    expect(client.texts().filter((text) => text.includes('INSERT'))).toEqual([
+      'INSERT INTO t VALUES ($1), ($2) RETURNING id',
+      'INSERT INTO t VALUES ($1) RETURNING id',
+    ]);
+    expect(result.rows).toEqual([{ id: 1 }, { id: 2 }, { id: 3 }]);
+    expect(result.rowCount).toBe(3);
     await adapter.close();
   });
 });

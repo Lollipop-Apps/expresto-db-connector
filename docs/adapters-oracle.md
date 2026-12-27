@@ -166,6 +166,12 @@ const result = await conn.executeMany(
   `NJS-057`, live-verified). An OUT/INOUT slot whose values are all
   `null` cannot infer a type and fails fast with a TypeError instead of
   a cryptic vendor error.
+- **`dmlRowCounts` on request (live-verified):** oracledb thin fills
+  per-row counts only when the call asks with `dmlRowCounts: true`
+  (off by default for performance). The contract keeps `dmlRowCounts`
+  optional, so its absence is not a defect; a caller opts in through
+  `vendorOptions: { dmlRowCounts: true }` (the live suite does exactly
+  that, which also proves the batch-path passthrough).
 - **batchErrors quirk (live-verified, driver JSDoc confirms):** a
   `batchErrors: true` run starts a transaction but the **vendor never
   commits it, even with `autoCommit: true`** - the application must

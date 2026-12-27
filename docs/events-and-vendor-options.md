@@ -18,7 +18,7 @@ unsubscribe function. The core emits per execution:
 
 | Event | When | Payload |
 |---|---|---|
-| `before-execute` | after all strictness checks, immediately before the adapter roundtrip | `maskedSql`, `bindMode`, `bindCount`, `hasOutBinds` |
+| `before-execute` | after all strictness checks, immediately before the adapter roundtrip | `maskedSql`, `bindMode`, `bindCount`, `hasOutBinds`, optional `rowCount` (batches only) |
 | `after-execute` | after a successful roundtrip | `maskedSql`, `durationMs`, `rowCount` |
 | `error` | on contract failures (pre-roundtrip) and on adapter failures (wrapped) | `maskedSql`, `durationMs`, `error` (always a `ConnectorError`) |
 | `warning` | contract notices: `out-default-type`, `out-default-size`, `out-binds-emulated`, `extra-binds-ignored` | `code`, `message`, optional `bindName` |
@@ -33,6 +33,10 @@ Semantics:
 - **Ordering:** a strictness failure fires `error` without
   `before-execute` (nothing reached the adapter). An adapter failure
   fires `before-execute` then `error`, never `after-execute`.
+- **Batches (P6):** `executeMany` fires the same trio per batch
+  roundtrip (the `rowByRow` escape hatch fires it per row); its
+  `before-execute` carries the batch row count in the optional
+  `rowCount`, its `after-execute` the total affected rows.
 - **Programming errors** (`TypeError` from argument validation) do not
   fire `error`; they surface the bug directly.
 - **Listener exceptions are caught and ignored.** Listeners are

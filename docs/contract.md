@@ -136,7 +136,9 @@ with `unsupported-per-row-errors`; the abort-on-first-error drivers
 (MariaDB bulk, pg loop) throw the mapped error, and because the vendor
 names no failing row there, that error carries no `rowIndex` (pg's loop
 path is the one exception: it knows the row). `rowByRow` combined with
-`perRowErrors` is a `TypeError` (contradiction). Options: `autoCommit`
+`perRowErrors` is a `TypeError` (contradiction), and `rowByRow` never
+returns `outBinds` - the contract keys `outBinds` to array DML, and the
+escape hatch is row-wise `execute`. Options: `autoCommit`
 (default `true`), `extraBinds` (same semantics as `execute`),
 `vendorOptions` (the only vendor passthrough, roadmap rule 6).
 

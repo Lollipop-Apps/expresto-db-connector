@@ -24,6 +24,10 @@
  * - transactions follow the client-scoped rule (roadmap matrix row 2):
  *   BEGIN on first `autoCommit: false` execution, one pooled client held
  *   across the transaction, COMMIT/ROLLBACK via the adapter primitives,
+ * - the P5 primitives add eager `begin(isolation)` (`BEGIN ISOLATION
+ *   LEVEL ...`, all four levels live-read via SHOW transaction_isolation)
+ *   and the savepoint statements `SAVEPOINT`/`ROLLBACK TO SAVEPOINT`/
+ *   `RELEASE SAVEPOINT` (docs/transactions.md),
  * - `result.metaData` normalizes name/dbTypeName/nullable/precision/scale
  *   from `result.fields` plus one cached `pg_attribute`/`pg_type` probe
  *   per relation; the unfiltered vendor field descriptor rides along as
@@ -42,6 +46,7 @@ import { getCapabilities } from '../capabilities.js';
 import { normalizeBinds } from '../bind-normalize.js';
 import { scanPlaceholders } from '../bind-scan.js';
 import { ConnectorContractError, ConnectorError } from '../errors.js';
+import { assertSavepointName } from '../transaction.js';
 import { translatePgSql, buildPgValues } from './pg-bind.js';
 import { mapPgError } from './pg-errors.js';
 import type { NormalizedBinds } from '../bind-normalize.js';
@@ -57,6 +62,8 @@ import type {
   NormalizedBind,
   ResultSet,
   TlsConfig,
+  TransactionIsolationLevel,
+  TransactionPrimitives,
 } from '../types.js';
 
 /** Secret string for the pg adapter (named type on purpose). */
@@ -173,6 +180,8 @@ export interface PgAdapterDeps {
 
 /** The pg adapter: DriverAdapter plus the P4 pool/tx/prepared-cache primitives. */
 export interface PgAdapter extends DriverAdapter {
+  /** P5 transaction primitives over the client-scoped transaction (docs/transactions.md). */
+  readonly transactions: TransactionPrimitives;
   /**
    * Array DML as a prepared-statement loop on one client, atomic per
    * call (BEGIN/COMMIT around the loop on the autocommit path). Abort on
@@ -238,6 +247,19 @@ const PG_TYPE_NAMES: Readonly<Record<number, string>> = {
 const OID_NUMERIC = 1700;
 const OID_VARCHAR = 1043;
 const OID_BPCHAR = 1042;
+
+/**
+ * Unified isolation level -> pg SQL (roadmap P5, live-verified on 18.7:
+ * `BEGIN ISOLATION LEVEL ...` plus `SHOW transaction_isolation` readback
+ * for all four). pg accepts READ UNCOMMITTED and reports it, but executes
+ * it as READ COMMITTED - pg has no dirty reads (docs/transactions.md).
+ */
+const PG_ISOLATION_SQL: Readonly<Record<TransactionIsolationLevel, string>> = {
+  'read-uncommitted': 'READ UNCOMMITTED',
+  'read-committed': 'READ COMMITTED',
+  'repeatable-read': 'REPEATABLE READ',
+  serializable: 'SERIALIZABLE',
+};
 
 /** Catalog facts per (relation, column), cached adapter-side. */
 interface ColumnCatalogEntry {
@@ -499,16 +521,78 @@ class PgAdapterImpl implements PgAdapter {
     return client;
   }
 
-  private async acquireTransaction(): Promise<PgDriverClient> {
+  private async acquireTransaction(isolation?: TransactionIsolationLevel): Promise<PgDriverClient> {
     if (this.held !== undefined) return this.held;
     const client = await this.acquire();
+    const begin =
+      isolation === undefined ? 'BEGIN' : `BEGIN ISOLATION LEVEL ${PG_ISOLATION_SQL[isolation]}`;
     try {
-      await runRaw(client, { text: 'BEGIN' });
+      await runRaw(client, { text: begin });
     } catch (error) {
       await this.releaseQuietly(client);
       throw mapPgError(error);
     }
     this.held = client;
+    return client;
+  }
+
+  /**
+   * P5 transaction primitives (docs/transactions.md). The savepoint
+   * statements are pg dialect; name validation is defense-in-depth for
+   * direct primitive calls (the core validates on the unified path too).
+   */
+  readonly transactions: TransactionPrimitives = {
+    begin: async (isolation?: TransactionIsolationLevel): Promise<void> => {
+      if (this.held !== undefined) {
+        throw new ConnectorError(
+          'transaction-already-active',
+          '[db-connector] pg: a transaction is already open on this adapter; ' +
+            'one adapter holds one transaction at a time (docs/transactions.md)',
+        );
+      }
+      await this.acquireTransaction(isolation);
+    },
+    commit: (): Promise<void> => this.commit(),
+    rollback: (): Promise<void> => this.rollback(),
+    savepoint: async (name: string): Promise<void> => {
+      assertSavepointName(name);
+      // A savepoint may legitimately be the first statement of the
+      // transaction, so start it when nothing ran yet (same lazy rule).
+      const client = await this.acquireTransaction();
+      try {
+        await runRaw(client, { text: `SAVEPOINT ${name}` });
+      } catch (error) {
+        throw mapPgError(error);
+      }
+    },
+    rollbackToSavepoint: async (name: string): Promise<void> => {
+      assertSavepointName(name);
+      const client = this.requireHeld('ROLLBACK TO SAVEPOINT');
+      try {
+        await runRaw(client, { text: `ROLLBACK TO SAVEPOINT ${name}` });
+      } catch (error) {
+        throw mapPgError(error);
+      }
+    },
+    releaseSavepoint: async (name: string): Promise<void> => {
+      assertSavepointName(name);
+      const client = this.requireHeld('RELEASE SAVEPOINT');
+      try {
+        await runRaw(client, { text: `RELEASE SAVEPOINT ${name}` });
+      } catch (error) {
+        throw mapPgError(error);
+      }
+    },
+  };
+
+  private requireHeld(op: string): PgDriverClient {
+    const client = this.held;
+    if (client === undefined) {
+      throw new ConnectorError(
+        'no-active-transaction',
+        `[db-connector] pg: ${op} requires an open transaction (none held; docs/transactions.md)`,
+      );
+    }
     return client;
   }
 

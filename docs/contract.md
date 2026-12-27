@@ -95,6 +95,29 @@ property, invalid `dir`/`maxSize`/`maxArraySize`/`type`, invalid
 part of the family: their purpose is to surface a bug fast, not to
 prevent a roundtrip.
 
+## Transactions (roadmap P5)
+
+`connection.withTransaction(work, options?)` runs `work` inside one
+transaction: COMMIT on return, ROLLBACK on any throw. A `ConnectorError`
+from `work` propagates unchanged, any other throwable arrives wrapped as
+`ConnectorError` (`cause` keeps the original); a secondary rollback
+failure never masks that primary error. The session returns to the pool
+on every path - success, callback failure, failing COMMIT and failing
+ROLLBACK - because the adapters release in their `finally` and the
+runner attempts the rollback before it rethrows (core `TypeError`s keep
+their identity, unwrapped).
+
+`tx.execute` inside the callback forces `autoCommit: false`; requesting
+`autoCommit: true` there is a `TypeError` (the transaction owns the
+commit point). Isolation levels are checked against
+`capabilities.isolationLevels` BEFORE any roundtrip (`unsupported-isolation`),
+savepoints against `capabilities.savepoints` (`unsupported-savepoint`);
+savepoint names are validated identifiers. The SQLSTATE `40001` rerun
+happens only through the explicit `onSerializationFailure` hook - never
+silently. Pinned per-driver dialect and live behavior:
+docs/transactions.md; the five P5 error codes join the family table
+there.
+
 ## Known scanner boundary
 
 MariaDB accepts `#` as a line comment; pg uses `#` as an operator (e.g.

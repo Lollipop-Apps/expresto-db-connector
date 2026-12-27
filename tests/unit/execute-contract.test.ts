@@ -122,6 +122,8 @@ describe('result normalization', () => {
       batchMechanism: 'native-batch',
       connectionTagging: false,
       namedBinds: true,
+      savepoints: true,
+      isolationLevels: ['read-committed', 'serializable'],
     });
     adapter.behavior = () => ({ rowCount: 1 }); // adapter forgot outBinds (no echo)
     const conn = createConnection(adapter);

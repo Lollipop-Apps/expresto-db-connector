@@ -6,6 +6,7 @@
  * capabilities, event hooks); vendor adapters (P2-P4) implement the
  * DriverAdapter interface and nothing else.
  */
+import type { ConnectorError } from './errors.js';
 import type { ConnectionEventName, ConnectionEvents } from './events.js';
 
 /** Bind direction, modeled on node-oracledb (roadmap 3.1). */
@@ -95,6 +96,19 @@ export type BatchMechanism =
   | 'copy';
 
 /**
+ * Unified transaction isolation levels (roadmap P5). The connector maps
+ * these onto the vendor statement; support is per-driver through
+ * `Capabilities.isolationLevels` (docs/capabilities.md). Oracle has no
+ * READ UNCOMMITTED and no REPEATABLE READ (ORA-02179 is the server's own
+ * answer); pg accepts READ UNCOMMITTED but executes it as READ COMMITTED.
+ */
+export type TransactionIsolationLevel =
+  | 'read-uncommitted'
+  | 'read-committed'
+  | 'repeatable-read'
+  | 'serializable';
+
+/**
  * Capability discovery per driver (roadmap 1 and P1). Applications branch
  * on these flags instead of guessing; the model is finalized before the
  * first adapter ships. The flags describe what THIS CONNECTOR promises on
@@ -119,6 +133,14 @@ export interface Capabilities {
   connectionTagging: boolean;
   /** Driver natively understands `:name` binds (pg: false, connector lexer translates). */
   namedBinds: boolean;
+  /** Named savepoints inside an open transaction (roadmap P5; all v1 drivers: true). */
+  savepoints: boolean;
+  /**
+   * Isolation levels `withTransaction` may set on this driver (roadmap P5).
+   * Anything outside this list fails as `unsupported-isolation` BEFORE the
+   * roundtrip - the vendor never sees the refusal (docs/transactions.md).
+   */
+  isolationLevels: readonly TransactionIsolationLevel[];
 }
 
 /** Unified TLS mode in libpq vocabulary (roadmap 4). */
@@ -208,6 +230,37 @@ export interface AdapterExecuteRequest {
 }
 
 /**
+ * Transaction primitives a driver exposes on top of `execute` (roadmap P5).
+ * `withTransaction` is the unified layer over exactly this surface; the
+ * dialect differences (BEGIN vs. implicit start, savepoint keywords, the
+ * Oracle RELEASE no-op) live inside the adapters, never here.
+ *
+ * Rules every adapter must honor (docs/transactions.md):
+ * - `begin` starts a transaction eagerly; a second begin while one is
+ *   active raises `transaction-already-active`.
+ * - `commit`/`rollback` end the held transaction and ALWAYS return the
+ *   session to the pool, even when the vendor call itself fails (the
+ *   error still propagates; the release happens in its `finally`).
+ * - commit/rollback without a held transaction are a no-op (JDBC parity).
+ * - savepoint primitives act on the held transaction, starting it when no
+ *   statement has run yet; savepoint names arrive validated by the core.
+ */
+export interface TransactionPrimitives {
+  /** Start the transaction eagerly, optionally at a capability-checked isolation level. */
+  begin(isolation?: TransactionIsolationLevel): Promise<void>;
+  /** COMMIT and release the session. */
+  commit(): Promise<void>;
+  /** ROLLBACK and release the session. */
+  rollback(): Promise<void>;
+  /** Declare a named savepoint in the open transaction. */
+  savepoint(name: string): Promise<void>;
+  /** Undo back to the named savepoint, keeping the transaction open. */
+  rollbackToSavepoint(name: string): Promise<void>;
+  /** Discard the named savepoint, keeping the transaction and its work. */
+  releaseSavepoint(name: string): Promise<void>;
+}
+
+/**
  * Internal adapter contract (roadmap 4 "vendor adapters, thin"). Vendor
  * adapters (P2-P4) implement exactly this surface; the test double in
  * tests/harness implements it too. The core wraps every adapter into a
@@ -222,10 +275,65 @@ export interface DriverAdapter {
   execute(request: AdapterExecuteRequest): Promise<ResultSet>;
   /** Release the underlying connection / pool resource. */
   close(): Promise<void>;
+  /**
+   * Transaction primitives (roadmap P5). Optional so minimal doubles and
+   * future drivers may omit it; `withTransaction` then refuses with
+   * `transactions-unsupported` instead of pretending. All three v1
+   * adapters provide it.
+   */
+  readonly transactions?: TransactionPrimitives;
 }
 
 /** Unsubscribe handle returned by `Connection.on`. */
 export type Unsubscribe = () => void;
+
+/**
+ * The transaction handle `withTransaction` passes to its callback
+ * (roadmap P5, docs/transactions.md). Every `execute` on it runs with
+ * `autoCommit: false` forced; asking for `autoCommit: true` inside the
+ * callback is a `TypeError` (you cannot commit inside a transaction the
+ * connector manages).
+ */
+export interface Transaction {
+  /** Driver id, e.g. for logging. */
+  readonly driver: string;
+  /** The isolation level this transaction was started at, if any. */
+  readonly isolation?: TransactionIsolationLevel;
+  /** Execute one statement inside this transaction (autoCommit forced false). */
+  execute(sql: string, binds?: Bindings, options?: ExecuteOptions): Promise<ResultSet>;
+  /** Declare a named savepoint (capability `savepoints`). */
+  savepoint(name: string): Promise<void>;
+  /** Undo back to the named savepoint; the transaction stays open. */
+  rollbackTo(name: string): Promise<void>;
+  /** Discard the named savepoint (documented no-op on Oracle). */
+  releaseSavepoint(name: string): Promise<void>;
+}
+
+/** Consulted by `withTransaction` before rerunning after 40001. */
+export interface SerializationRetryInfo {
+  /** 1-based number of the rerun the hook is approving. */
+  attempt: number;
+  /** The serialization failure (SQLSTATE 40001) that ended the attempt. */
+  error: ConnectorError;
+}
+
+/** Options for `Connection.withTransaction` (roadmap P5). */
+export interface TransactionOptions {
+  /**
+   * Start the transaction at this isolation level. Must be listed in
+   * `capabilities.isolationLevels`, else `unsupported-isolation` before
+   * any roundtrip.
+   */
+  isolation?: TransactionIsolationLevel;
+  /**
+   * Serialization-failure retry hook (SQLSTATE 40001, e.g. pg SERIALIZABLE
+   * SSI conflicts, Oracle ORA-08177). Without the hook the failure simply
+   * propagates - no silent rerun. Return `true` to rerun the WHOLE callback
+   * (the failed attempt is fully rolled back); the connector reruns as often
+   * as the hook approves, so the hook must count `attempt` and stop itself.
+   */
+  onSerializationFailure?: (info: SerializationRetryInfo) => boolean | Promise<boolean>;
+}
 
 /**
  * Public connection contract (roadmap 3, 4): what applications see. The
@@ -246,6 +354,16 @@ export interface Connection {
     event: K,
     listener: (payload: ConnectionEvents[K]) => void,
   ): Unsubscribe;
+  /**
+   * Run `work` inside one transaction (roadmap P5, docs/transactions.md):
+   * COMMIT on return, ROLLBACK on any throw, and the callback's error -
+   * wrapped as `ConnectorError` when it is not one yet - always wins over
+   * secondary failures. The session returns to the pool on every path.
+   */
+  withTransaction<T>(
+    work: (tx: Transaction) => Promise<T>,
+    options?: TransactionOptions,
+  ): Promise<T>;
   /** Release the connection back to the pool / close it. */
   close(): Promise<void>;
 }

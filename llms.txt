@@ -21,6 +21,7 @@
 - [Execute contract](docs/contract.md): The binding core contract - bind modes and named-bind rules, strictness checks before every roundtrip, unified error family and codes. Read before writing adapter or consumer code.
 - [Capability model](docs/capabilities.md): Per-driver capability matrix (bind modes, batching, metadata, TLS) and the getCapabilities API. Read before branching on vendor support in application code.
 - [Event hooks and vendorOptions](docs/events-and-vendor-options.md): before/after execute and error/warning event hooks plus the vendorOptions passthrough seam. Read for tracing, statistics or vendor escape hatches.
+- [Unified transactions](docs/transactions.md): withTransaction semantics across all three drivers - commit/rollback rules, guaranteed session return, savepoints, isolation levels behind capabilities and the SQLSTATE 40001 retry hook.
 
 ### Adapters
 

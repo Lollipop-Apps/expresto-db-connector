@@ -282,7 +282,8 @@ drivers, run twice per instance.
 - **P4 - PostgreSQL adapter + bind engine**: the `:name` -> `$n` lexer
   with the adversarial golden corpus as a permanent CI gate,
   prepared-statement cache, client-scoped transaction rules.
-- **P5 - Unified transactions**: `withTransaction()`, savepoints (SQL
+- **P5 - Unified transactions** ✅ (delivered on the P5 card):
+  `withTransaction()`, savepoints (SQL
   templates), isolation levels behind capabilities checks (Oracle has no
   READ UNCOMMITTED), pg aborted-state handling (40001 retry hook for
   SERIALIZABLE), guaranteed release in `finally`.

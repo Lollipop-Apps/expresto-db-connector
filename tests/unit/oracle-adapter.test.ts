@@ -446,6 +446,29 @@ describe('metadata normalization (criterion 5, offline half)', () => {
     expect(str).not.toHaveProperty('precision');
     expect(lob).toMatchObject({ dbTypeName: 'CLOB' });
     expect(odd?.dbTypeName).toBe('UNKNOWN');
+    // P7: normalized category from the mapping table, vendorValue = raw dbType
+    expect(prec?.category).toBe('numeric'); // NUMBER(10,2)
+    expect(str?.category).toBe('text');
+    expect(lob?.category).toBe('text');
+    expect(odd?.category).toBe('unknown');
+    expect(prec?.vendorValue).toBe('DB_TYPE_NUMBER');
+    expect(str).not.toHaveProperty('vendorValue'); // not reported -> absent, never guessed
+  });
+
+  it('BigInt policy (offline half): NUMBER values pass through the adapter untouched', async () => {
+    // The connector NEVER rewrites fetched values (docs/contract.md BigInt
+    // policy): whatever node-oracledb produced is what the caller sees.
+    // The driver-side lossiness of NUMBER beyond 2^53 is pinned live.
+    const client = makeFakeClient();
+    const adapter = createOracleAdapter(baseOptions(), { client });
+    await adapter.execute(request({ sql: 'SELECT 1 FROM DUAL' }));
+    const pool = client.pools[0] as FakePool;
+    const rows = [{ N: Number('9007199254740993') }]; // driver-native JS number (double-rounded, as documented)
+    pool.result = { rows };
+    const result = await adapter.execute(request({ sql: 'SELECT 9007199254740993 AS N FROM DUAL' }));
+    expect(result.rows).toBe(rows); // same array, same objects, no mapping pass
+    expect(result.rows?.[0]).toBe(rows[0]);
+    await adapter.close();
   });
 });
 

@@ -45,6 +45,7 @@ import type {
   TransactionPrimitives,
 } from '../types.js';
 import { assertSavepointName } from '../transaction.js';
+import { normalizeColumnCategory } from '../result-metadata.js';
 import { initThickMode, mapOracleError } from './oracle-errors.js';
 
 /** Secret string for the Oracle adapter (named type: keeps tooling quiet). */
@@ -654,11 +655,14 @@ export function normalizeOracleMetaData(
   entries: readonly OracleMetaDataEntry[],
 ): ColumnMetaData[] {
   return entries.map((entry) => {
+    const dbTypeName = entry.dbTypeName ?? 'UNKNOWN';
     const column: ColumnMetaData = {
       name: entry.name,
-      dbTypeName: entry.dbTypeName ?? 'UNKNOWN',
+      dbTypeName,
+      category: normalizeColumnCategory('oracle', dbTypeName, entry.scale),
       vendorType: entry,
     };
+    if (entry.dbType !== undefined) column.vendorValue = entry.dbType;
     if (entry.nullable !== undefined) column.nullable = entry.nullable;
     if (entry.precision !== undefined) column.precision = entry.precision;
     if (entry.scale !== undefined) column.scale = entry.scale;

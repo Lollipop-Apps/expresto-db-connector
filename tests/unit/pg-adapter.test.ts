@@ -597,6 +597,11 @@ describe('pg adapter: catalog-backed metadata normalization', () => {
     expect(meta[1]).toMatchObject({ dbTypeName: 'numeric', nullable: true, precision: 12, scale: 2 });
     expect(meta[0]?.vendorType).toBe(idField);
     expect(meta[1]?.vendorType).toBe(amountField);
+    // P7: normalized category from the mapping table, vendorValue = raw OID
+    expect(meta[0]?.category).toBe('integer');
+    expect(meta[1]?.category).toBe('numeric');
+    expect(meta[0]?.vendorValue).toBe(20);
+    expect(meta[1]?.vendorValue).toBe(1700);
     const probesAfterFirst = client.texts().filter((text) => text.startsWith(CATALOG_PREFIX)).length;
     await adapter.execute(request('SELECT id, amount FROM t WHERE id = :v', [inBind({ name: 'v', val: 2 })]));
     const probesAfterSecond = client.texts().filter((text) => text.startsWith(CATALOG_PREFIX)).length;
@@ -618,6 +623,27 @@ describe('pg adapter: catalog-backed metadata normalization', () => {
     const meta = result.metaData ?? [];
     expect(meta[0]).toMatchObject({ name: 'c', dbTypeName: 'int8' });
     expect(meta[0]?.nullable).toBeUndefined();
+    await adapter.close();
+  });
+
+  it('BigInt policy (offline half): int8 values pass through as driver strings', async () => {
+    // The connector never converts numeric values (docs/contract.md BigInt
+    // policy): the pg driver's native int8/numeric shape is a string, and
+    // the string survives normalization untouched.
+    const { adapter, pool } = makeAdapter();
+    const client = new FakeClient();
+    pool.pushClient(client);
+    const bigField = field({ name: 'big', tableID: 16384, columnID: 1, dataTypeID: 20 });
+    client.behavior = (config) => {
+      if (config.text.startsWith(CATALOG_PREFIX)) {
+        return { rows: [{ attnum: 1, attnotnull: false, typname: 'int8', atttypmod: -1 }], rowCount: 1 };
+      }
+      return { rows: [{ big: '9223372036854775807' }], rowCount: 1, fields: [bigField] };
+    };
+    const result = await adapter.execute(request('SELECT 9223372036854775807::int8 AS big', [], 'none'));
+    expect(result.rows).toEqual([{ big: '9223372036854775807' }]);
+    expect(typeof (result.rows?.[0] as { big: unknown }).big).toBe('string');
+    expect(result.metaData?.[0]).toMatchObject({ category: 'integer', vendorValue: 20 });
     await adapter.close();
   });
 

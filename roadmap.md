@@ -306,11 +306,17 @@ drivers, run twice per instance.
   lifecycle service with health/shutdown, rollback cleanup, event
   namespacing, peerDependency packaging, plugin-demo example, contract
   tests). The five acceptance proofs in that file are the gate.
-- **P7 - Result metadata (v1 subset)**: column name, normalized type
-  category, nullable, precision/scale, plus unfiltered
-  `vendorType`/`vendorValue` passthrough; type mapping table with a
-  per-driver contract test on an identical dataset; BigInt policy
-  explicit. Catalog metadata (tables/FKs/routines) is out of scope here
+- **P7 - Result metadata (v1 subset)** ✅ (delivered on the P7 card):
+  `ColumnMetaData` carries the normalized vendor-neutral `category`
+  (mapping table documented in docs/contract.md, pinned offline on an
+  identical three-driver dataset and live on the shop step-1 describe),
+  plus the unfiltered passthrough pair: `vendorType` (raw descriptor)
+  and `vendorValue` (raw type value: Oracle `dbType`, MariaDB
+  `columnType` byte, pg OID); `ResultSet.rows` is the documented
+  value-side passthrough; BigInt policy explicit in docs/contract.md
+  (driver-native shapes, never connector-converted, per-driver live
+  pins, Oracle lossless escape hatch via `vendorOptions.fetchTypeHandler`).
+  Catalog metadata (tables/FKs/routines) remains out of scope here
   (a separate information_schema project if ever needed).
 - **P8 - TLS unification + security gate**: the libpq-vocabulary `tls`
   config, per-vendor mapping, mTLS, `verify-full` hostname/DN checks, pg

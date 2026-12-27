@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { SHOP_DIALECTS } from '../integration/shop-corpus';
 import type { ShopDriver } from '../integration/shop-corpus';
+import { COLUMN_CATEGORIES } from '../../src/result-metadata';
 
 const DRIVERS: ShopDriver[] = ['oracle', 'pg', 'mariadb'];
 
@@ -53,8 +54,26 @@ describe('shop dialect resource (shop-dialects.json)', () => {
           expect(typeof column.name).toBe('string');
           expect(typeof column.dbTypeName).toBe('string');
           expect(typeof column.nullable).toBe('boolean');
+          // P7: every expected column names a category of the shared set
+          expect(COLUMN_CATEGORIES).toContain(column.category);
         }
       });
     });
   }
+
+  it('pins the live category vector per dialect, with parity except the documented identity divergence', () => {
+    // The offline identical-dataset parity (tests/unit/result-metadata.test.ts)
+    // uses a DECLARED integer column per driver; the live shop model spells
+    // its identity NUMBER unconstrained on Oracle (measured: precision 0 /
+    // scale -127), which honestly categories as `numeric` - the one
+    // documented divergence. Everything else must stay identical.
+    const parity = ['text', 'text', 'numeric', 'integer', 'timestamp']; // columns 2..6
+    for (const driver of DRIVERS) {
+      const categories = SHOP_DIALECTS[driver].customersMeta.map((column) => column.category);
+      expect(categories.slice(1), driver).toEqual(parity);
+    }
+    expect(SHOP_DIALECTS.oracle.customersMeta[0]?.category).toBe('numeric');
+    expect(SHOP_DIALECTS.pg.customersMeta[0]?.category).toBe('integer');
+    expect(SHOP_DIALECTS.mariadb.customersMeta[0]?.category).toBe('integer');
+  });
 });

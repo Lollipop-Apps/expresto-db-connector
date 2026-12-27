@@ -8,6 +8,7 @@
  */
 import type { ConnectorError } from './errors.js';
 import type { ConnectionEventName, ConnectionEvents } from './events.js';
+import type { ColumnCategory } from './result-metadata.js';
 
 /** Bind direction, modeled on node-oracledb (roadmap 3.1). */
 export type BindDirection = 'in' | 'out' | 'inout';
@@ -114,21 +115,47 @@ export interface ExecuteManyResult extends ResultSet {
   batchErrors?: ConnectorError[];
 }
 
-/** Normalized column metadata (v1 subset per roadmap P7). */
+/** Normalized column metadata (v1 subset per roadmap P7, docs/contract.md). */
 export interface ColumnMetaData {
   name: string;
   /** Vendor type name as reported by the driver. */
   dbTypeName: string;
+  /**
+   * Normalized vendor-neutral type category (roadmap P7). Derived from
+   * `dbTypeName` through the per-driver mapping table
+   * (`normalizeColumnCategory`, src/result-metadata.ts); a vendor type
+   * the table does not know is `'unknown'`, never a guess.
+   */
+  category: ColumnCategory;
   nullable?: boolean;
   precision?: number;
   scale?: number;
-  /** Unfiltered vendor type descriptor (roadmap P7 passthrough). */
+  /**
+   * Unfiltered vendor type descriptor (roadmap P7 type-side passthrough):
+   * the driver's own per-column metadata object, byte-for-byte.
+   */
   vendorType?: unknown;
+  /**
+   * Unfiltered raw vendor type value beside `vendorType` (roadmap P7):
+   * the driver's numeric type indicator for the column exactly as the
+   * wire reported it (Oracle `dbType` code, MariaDB `columnType` wire
+   * byte, pg `dataTypeID` OID). Never normalized - consumers who need
+   * the stable vendor-level discriminator read this, not the name.
+   */
+  vendorValue?: unknown;
 }
 
 /** Result of one execution (roadmap 3, 3.4, P7). */
 export interface ResultSet {
-  /** Row data; normalized shape is defined in P7 (vendor passthrough until then). */
+  /**
+   * Row data: the value-side passthrough of the P7 contract
+   * (docs/contract.md "Result metadata"). Each row is the driver's own
+   * row shape unfiltered - Oracle thin default: positional arrays in
+   * `metaData` order (`OUT_FORMAT_ARRAY`); pg and MariaDB: objects
+   * keyed by column name. The connector never rewrites values - type
+   * fidelity travels in `metaData`, numeric fidelity in the BigInt
+   * policy (docs/contract.md).
+   */
   rows?: unknown[];
   /** Affected rows for DML, returned rows for queries. */
   rowCount?: number;

@@ -509,6 +509,27 @@ describe('metadata normalization (criterion 5)', () => {
     // precision is NOT guessed from the display width
     expect(i?.precision).toBeUndefined();
     expect(amount?.precision).toBeUndefined();
+    // P7: normalized category from the mapping table, vendorValue = wire byte
+    expect(i?.category).toBe('integer');
+    expect(amount?.category).toBe('numeric');
+    expect(label?.category).toBe('text');
+    expect(ts?.category).toBe('timestamp');
+    expect(txt?.category).toBe('text');
+    expect(i?.vendorValue).toBe(3); // the raw columnType, not a mapping
+  });
+
+  it('BigInt policy (offline half): BIGINT values pass through as driver BigInts', async () => {
+    // The connector never rewrites values (docs/contract.md BigInt policy);
+    // the mariadb driver's native BIGINT shape is BigInt, and it survives.
+    const client = new FakeClient();
+    const meta = [column({ name: 'big', columnType: 8, flags: 1, scale: 0 })];
+    client.poolResult = rowsResult([{ big: 9223372036854775807n }], meta);
+    const adapter = createMariaDbAdapter(baseOptions(), { client });
+    const result = await adapter.execute(request({ sql: 'SELECT 9223372036854775807 AS big' }));
+    expect(result.rows).toEqual([{ big: 9223372036854775807n }]);
+    expect(typeof (result.rows?.[0] as { big: unknown }).big).toBe('bigint');
+    expect(result.metaData?.[0]).toMatchObject({ category: 'integer', vendorValue: 8 });
+    await adapter.close();
   });
 
   it('splits the text/blob family on the binary collation', () => {

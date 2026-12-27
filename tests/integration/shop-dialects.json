@@ -21,32 +21,38 @@
       [
         "ID",
         "NUMBER",
-        false
+        false,
+        "numeric"
       ],
       [
         "NAME",
         "VARCHAR2",
-        false
+        false,
+        "text"
       ],
       [
         "EMAIL",
         "VARCHAR2",
-        true
+        true,
+        "text"
       ],
       [
         "CREDIT_LIMIT",
         "NUMBER",
-        true
+        true,
+        "numeric"
       ],
       [
         "ACTIVE",
         "NUMBER",
-        false
+        false,
+        "integer"
       ],
       [
         "CREATED_AT",
         "TIMESTAMP",
-        false
+        false,
+        "timestamp"
       ]
     ],
     "codes": {
@@ -83,32 +89,38 @@
       [
         "id",
         "int8",
-        false
+        false,
+        "integer"
       ],
       [
         "name",
         "varchar",
-        false
+        false,
+        "text"
       ],
       [
         "email",
         "varchar",
-        true
+        true,
+        "text"
       ],
       [
         "credit_limit",
         "numeric",
-        true
+        true,
+        "numeric"
       ],
       [
         "active",
         "int2",
-        false
+        false,
+        "integer"
       ],
       [
         "created_at",
         "timestamp",
-        false
+        false,
+        "timestamp"
       ]
     ],
     "codes": {
@@ -146,32 +158,38 @@
       [
         "id",
         "bigint",
-        false
+        false,
+        "integer"
       ],
       [
         "name",
         "varchar",
-        false
+        false,
+        "text"
       ],
       [
         "email",
         "varchar",
-        true
+        true,
+        "text"
       ],
       [
         "credit_limit",
         "decimal",
-        true
+        true,
+        "numeric"
       ],
       [
         "active",
         "tinyint",
-        false
+        false,
+        "integer"
       ],
       [
         "created_at",
         "timestamp",
-        false
+        false,
+        "timestamp"
       ]
     ],
     "codes": {

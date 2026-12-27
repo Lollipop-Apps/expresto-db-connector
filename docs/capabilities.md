@@ -67,6 +67,15 @@ COMMITTED default plus SERIALIZABLE - READ UNCOMMITTED and REPEATABLE
 READ are refused as `unsupported-isolation` before the roundtrip (the
 server's own answer would be ORA-02179). Details: docs/transactions.md.
 
+Result metadata (P7) needs no capability flag: the v1 subset
+(`category`, nullable, precision/scale, `vendorType`/`vendorValue`) is
+delivered uniformly by all three adapters, and there is no refusal path
+to gate - what differs per vendor is the MAPPING, not the availability.
+The per-driver type-category table and the BigInt policy are pinned in
+docs/contract.md ("Result metadata", "BigInt policy"); per-column
+vendor deviations always stay readable through the unfiltered
+`vendorType`/`vendorValue` passthrough instead of branching on a flag.
+
 ## Lookup and non-capabilities
 
 - `getCapabilities('oracle' | 'pg' | 'mariadb')` returns the matrix;

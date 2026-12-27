@@ -44,6 +44,8 @@ export interface ShopColumn {
   name: string;
   dbTypeName: string;
   nullable: boolean;
+  /** Expected normalized category (roadmap P7, docs/contract.md). */
+  category: string;
 }
 
 /** Per-dialect facts the corpus cannot derive from the contract. */
@@ -62,13 +64,14 @@ export interface ShopDialect {
 
 /**
  * JSON resource shape: DDL verbatim, columns as [name, dbTypeName,
- * nullable] tuples. Kept minimal on purpose - the resource is data.
+ * nullable, category] tuples. Kept minimal on purpose - the resource
+ * is data.
  */
 interface RawShopDialect {
   drops: string[];
   creates: string[];
   missingObject: string[];
-  customersMeta: [string, string, boolean][];
+  customersMeta: [string, string, boolean, string][];
   codes: { unique: string[]; check: string[]; fk: string[] };
 }
 
@@ -89,10 +92,11 @@ export const SHOP_DIALECTS: Record<ShopDriver, ShopDialect> = Object.fromEntries
       drops: raw.drops,
       creates: raw.creates,
       missingObject: raw.missingObject,
-      customersMeta: raw.customersMeta.map(([name, dbTypeName, nullable]) => ({
+      customersMeta: raw.customersMeta.map(([name, dbTypeName, nullable, category]) => ({
         name,
         dbTypeName,
         nullable,
+        category,
       })),
       codes: raw.codes,
     } satisfies ShopDialect,
@@ -260,6 +264,8 @@ export function registerShopCorpus(driver: ShopDriver, makeContext: () => ShopCo
       expect(actual, `column ${expected.name} present`).toBeDefined();
       expect(actual?.dbTypeName).toBe(expected.dbTypeName);
       expect(actual?.nullable).toBe(expected.nullable);
+      // P7 live extension: normalized category on the same describe
+      expect(actual?.category, `column ${expected.name} category`).toBe(expected.category);
     }
   });
 

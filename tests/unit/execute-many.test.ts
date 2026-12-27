@@ -199,7 +199,7 @@ describe('executeMany core contract (MemoryAdapter, all three drivers)', () => {
     adapter.batchBehavior = (request) => ({
       rowCount: request.rows.length,
       rows: request.rows.map((row) => ({ id: row[0]!.val })),
-      metaData: [{ name: 'id', dbTypeName: 'int4' }],
+      metaData: [{ name: 'id', dbTypeName: 'int4', category: 'integer' }],
     });
     const conn = createConnection(adapter);
     const result = await conn.executeMany('INSERT INTO t VALUES (:a) RETURNING id', [
@@ -207,7 +207,7 @@ describe('executeMany core contract (MemoryAdapter, all three drivers)', () => {
       { a: 2 },
     ]);
     expect(result.rows).toEqual([{ id: 1 }, { id: 2 }]);
-    expect(result.metaData).toEqual([{ name: 'id', dbTypeName: 'int4' }]);
+    expect(result.metaData).toEqual([{ name: 'id', dbTypeName: 'int4', category: 'integer' }]);
   });
 
   it('native-batch primitives without rows keep the batch result rows-free', async () => {

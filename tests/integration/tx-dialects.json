@@ -1,0 +1,80 @@
+{
+  "$comment": "P5 tx-suite dialect data (see tests/unit/tx-dialects.test.ts for the shape/parity guard). Hosts and routes live in docs/db-test-images.md, never here. All facts pinned by the P5 live runs on the test instances (docs/transactions.md).",
+  "oracle": {
+    "tableName": "dbconn_p5_tx",
+    "deferredTableName": "dbconn_p5_def",
+    "dropStatements": [
+      "DROP TABLE dbconn_p5_tx",
+      "DROP TABLE dbconn_p5_def"
+    ],
+    "missingObjectCode": "ORA-00942",
+    "createStatements": [
+      "CREATE TABLE dbconn_p5_tx (id NUMBER PRIMARY KEY, v NUMBER NOT NULL)",
+      "CREATE TABLE dbconn_p5_def (id NUMBER PRIMARY KEY, v NUMBER CONSTRAINT dbconn_p5_def_uq UNIQUE DEFERRABLE INITIALLY DEFERRED)"
+    ],
+    "isolationReadback": null,
+    "defaultIsolation": null,
+    "supportedLevels": ["read-committed", "serializable"],
+    "gatedLevels": ["read-uncommitted", "repeatable-read"],
+    "sessionPidSql": null,
+    "killSql": null,
+    "commitFailureKind": "deferred-constraint",
+    "commitFailureCodes": ["ORA-02091"],
+    "serializationVendorCode": "ORA-08177",
+    "releaseSavepointIsNoop": true
+  },
+  "pg": {
+    "tableName": "dbconn_p5_tx",
+    "deferredTableName": "dbconn_p5_def",
+    "dropStatements": [
+      "DROP TABLE IF EXISTS dbconn_p5_tx",
+      "DROP TABLE IF EXISTS dbconn_p5_def"
+    ],
+    "missingObjectCode": "42P01",
+    "createStatements": [
+      "CREATE TABLE dbconn_p5_tx (id integer PRIMARY KEY, v integer NOT NULL)",
+      "CREATE TABLE dbconn_p5_def (id integer PRIMARY KEY, v integer CONSTRAINT dbconn_p5_def_uq UNIQUE DEFERRABLE INITIALLY DEFERRED)"
+    ],
+    "isolationReadback": "SHOW transaction_isolation",
+    "defaultIsolation": "read committed",
+    "supportedLevels": ["read-uncommitted", "read-committed", "repeatable-read", "serializable"],
+    "isolationReadbackExpect": {
+      "read-uncommitted": "read committed",
+      "read-committed": "read committed",
+      "repeatable-read": "repeatable read",
+      "serializable": "serializable"
+    },
+    "sessionPidSql": "SELECT pg_backend_pid() AS pid",
+    "killSql": "SELECT pg_terminate_backend(:pid) AS killed",
+    "commitFailureKind": "deferred-constraint",
+    "commitFailureCodes": ["23505"],
+    "serializationVendorCode": "40001",
+    "releaseSavepointIsNoop": false
+  },
+  "mariadb": {
+    "tableName": "dbconn_p5_tx",
+    "deferredTableName": null,
+    "dropStatements": [
+      "DROP TABLE IF EXISTS dbconn_p5_tx"
+    ],
+    "missingObjectCode": "1146",
+    "createStatements": [
+      "CREATE TABLE dbconn_p5_tx (id INT PRIMARY KEY, v INT NOT NULL)"
+    ],
+    "isolationReadback": "SELECT @@transaction_isolation AS iso",
+    "defaultIsolation": "REPEATABLE-READ",
+    "supportedLevels": ["read-uncommitted", "read-committed", "repeatable-read", "serializable"],
+    "isolationReadbackExpect": {
+      "read-uncommitted": "READ-UNCOMMITTED",
+      "read-committed": "READ-COMMITTED",
+      "repeatable-read": "REPEATABLE-READ",
+      "serializable": "SERIALIZABLE"
+    },
+    "sessionPidSql": "SELECT CONNECTION_ID() AS id",
+    "killSql": "KILL :pid",
+    "commitFailureKind": "kill",
+    "commitFailureCodes": [],
+    "serializationVendorCode": "1213",
+    "releaseSavepointIsNoop": false
+  }
+}

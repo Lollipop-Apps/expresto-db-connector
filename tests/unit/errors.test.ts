@@ -39,6 +39,8 @@ describe('the family is exported and complete', () => {
       batchMechanism: 'prepared-loop' as const,
       connectionTagging: false,
       namedBinds: true,
+      savepoints: true,
+      isolationLevels: [],
     };
     const probes: Array<[() => Promise<unknown>, string]> = [
       [() => createConnection(new MemoryAdapter()).execute(`WHERE a = :a`), 'unknown-placeholder'],

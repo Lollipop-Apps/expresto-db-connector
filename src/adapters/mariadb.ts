@@ -24,6 +24,12 @@
  * - OUT/INOUT binds are REFUSED with `unsupported-out-param`: the session
  *   variable emulation of roadmap 3.4 ships with P9 (stored programs);
  *   an honest error beats half-emulation (roadmap risk 3).
+ * - the P5 primitives add eager `begin(isolation)` (one-shot
+ *   `SET TRANSACTION ISOLATION LEVEL ...` sent BEFORE `beginTransaction()`,
+ *   which live 12.3 proved to scope exactly the next transaction; the
+ *   session reverts to its default afterwards) and the savepoint
+ *   statements `SAVEPOINT`/`ROLLBACK TO SAVEPOINT`/`RELEASE SAVEPOINT`,
+ *   all on the mandatory prepared route (docs/transactions.md).
  *
  * Capabilities come exclusively from the pinned matrix
  * (`getCapabilities('mariadb')`); this adapter promises nothing beyond it.
@@ -32,7 +38,7 @@ import mariadb from 'mariadb';
 import { normalizeBinds } from '../bind-normalize.js';
 import { scanPlaceholders, scanSql } from '../bind-scan.js';
 import { getCapabilities } from '../capabilities.js';
-import { ConnectorContractError } from '../errors.js';
+import { ConnectorContractError, ConnectorError } from '../errors.js';
 import type { PlaceholderScan } from '../bind-scan.js';
 import type { DriverName } from '../capabilities.js';
 import type {
@@ -45,7 +51,10 @@ import type {
   NormalizedBind,
   ResultSet,
   TlsConfig,
+  TransactionIsolationLevel,
+  TransactionPrimitives,
 } from '../types.js';
+import { assertSavepointName } from '../transaction.js';
 import { mapMariaDbError } from './mariadb-errors.js';
 
 /** Secret string for the MariaDB adapter (named type: keeps tooling quiet). */
@@ -182,6 +191,8 @@ export interface MariaDbAdapter extends DriverAdapter {
   commit(): Promise<void>;
   /** Roll back the held `autoCommit: false` transaction and release its session. */
   rollback(): Promise<void>;
+  /** P5 transaction primitives over the strict one-transaction rule (docs/transactions.md). */
+  readonly transactions: TransactionPrimitives;
   /** Pooled sessions currently checked out; undefined before the pool exists. */
   connectionsInUse(): number | undefined;
 }
@@ -196,6 +207,32 @@ const REAL_DRIVER = mariadb as unknown as MariaDbDriverClient;
 
 /** Connector-internal named placeholder for positional slots (rewrite target). */
 const POSITIONAL_PREFIX = ':__dbconn_p';
+
+/**
+ * Unified isolation level -> MariaDB SQL (P5, docs/transactions.md). All
+ * four levels are live-verified on 12.3 (one-shot scope + read-back); the
+ * session default is REPEATABLE-READ. An unknown level can only arrive on
+ * a direct primitive call (the core gates capabilities first) and is
+ * refused defensively.
+ */
+function mariadbIsolationSql(isolation: TransactionIsolationLevel): string {
+  switch (isolation) {
+    case 'read-uncommitted':
+      return 'READ UNCOMMITTED';
+    case 'read-committed':
+      return 'READ COMMITTED';
+    case 'repeatable-read':
+      return 'REPEATABLE READ';
+    case 'serializable':
+      return 'SERIALIZABLE';
+    default:
+      throw new ConnectorError(
+        'unsupported-isolation',
+        `[db-connector] mariadb: isolation level "${String(isolation)}" is not a ` +
+          `unified level (capabilities.isolationLevels lists the supported four; docs/capabilities.md)`,
+      );
+  }
+}
 
 /** Wire flag bit 0: NOT NULL (column-definition packet). */
 const NOT_NULL_FLAG = 1;
@@ -391,6 +428,78 @@ class MariaDbAdapterImpl implements MariaDbAdapter {
 
   async rollback(): Promise<void> {
     await this.endTransaction((conn) => conn.rollback());
+  }
+
+  /**
+   * P5 transaction primitives (docs/transactions.md). Isolation arrives
+   * as a ONE-SHOT `SET TRANSACTION ISOLATION LEVEL ...` sent before
+   * `beginTransaction()`: live 12.3 proved it scopes exactly the next
+   * transaction and the session falls back to its REPEATABLE-READ default
+   * afterwards (read-back via `SELECT @@transaction_isolation` in the
+   * suite). Savepoints are native on this vendor, all on the mandatory
+   * prepared route.
+   */
+  readonly transactions: TransactionPrimitives = {
+    begin: async (isolation?: TransactionIsolationLevel): Promise<void> => {
+      if (this.held !== undefined) {
+        throw new ConnectorError(
+          'transaction-already-active',
+          '[db-connector] mariadb: a transaction is already open on this adapter; ' +
+            'one adapter holds one transaction at a time (docs/transactions.md)',
+        );
+      }
+      const sql = isolation === undefined ? undefined : `SET TRANSACTION ISOLATION LEVEL ${mariadbIsolationSql(isolation)}`;
+      const conn = await this.acquire().catch((error: unknown) => {
+        throw mapMariaDbError(error);
+      });
+      try {
+        if (sql !== undefined) {
+          await conn.execute({ sql });
+        }
+        await conn.beginTransaction();
+      } catch (error) {
+        this.releaseQuietly(conn);
+        throw mapMariaDbError(error);
+      }
+      this.held = conn;
+    },
+    commit: (): Promise<void> => this.commit(),
+    rollback: (): Promise<void> => this.rollback(),
+    savepoint: async (name: string): Promise<void> => {
+      assertSavepointName(name);
+      // A savepoint may legitimately be the first statement of the
+      // transaction, so start it when nothing ran yet (strict rule).
+      const conn = await this.acquireTransaction();
+      await this.runControl(conn, `SAVEPOINT ${name}`);
+    },
+    rollbackToSavepoint: async (name: string): Promise<void> => {
+      assertSavepointName(name);
+      await this.runControl(this.requireHeld('ROLLBACK TO SAVEPOINT'), `ROLLBACK TO SAVEPOINT ${name}`);
+    },
+    releaseSavepoint: async (name: string): Promise<void> => {
+      assertSavepointName(name);
+      await this.runControl(this.requireHeld('RELEASE SAVEPOINT'), `RELEASE SAVEPOINT ${name}`);
+    },
+  };
+
+  /** Transaction-control statement on the mandatory prepared route. */
+  private async runControl(conn: MariaDbDriverConnection, sql: string): Promise<void> {
+    try {
+      await conn.execute({ sql });
+    } catch (error) {
+      throw mapMariaDbError(error);
+    }
+  }
+
+  private requireHeld(op: string): MariaDbDriverConnection {
+    const conn = this.held;
+    if (conn === undefined) {
+      throw new ConnectorError(
+        'no-active-transaction',
+        `[db-connector] mariadb: ${op} requires an open transaction (none held; docs/transactions.md)`,
+      );
+    }
+    return conn;
   }
 
   connectionsInUse(): number | undefined {

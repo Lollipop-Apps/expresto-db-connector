@@ -13,6 +13,12 @@
  * - pooling maps onto the vendor pool (roadmap 4: never a pool of our
  *   own); `autoCommit: false` keeps one pooled session held until the
  *   `commit()`/`rollback()` primitives end the transaction,
+ * - the P5 primitives add eager `begin(isolation)` (Oracle has no BEGIN:
+ *   the session is held and SERIALIZABLE arrives as `SET TRANSACTION
+ *   ISOLATION LEVEL SERIALIZABLE`, the transaction's first statement -
+ *   ORA-01453 proves "first" on 23ai), the savepoint statements and the
+ *   documented RELEASE no-op (Oracle has no RELEASE SAVEPOINT, ORA-00900;
+ *   docs/transactions.md),
  * - `result.metaData` normalizes to the `ColumnMetaData` contract with
  *   the unfiltered vendor descriptor under `vendorType`.
  *
@@ -37,7 +43,10 @@ import type {
   ResolvedBindMode,
   ResultSet,
   TlsConfig,
+  TransactionIsolationLevel,
+  TransactionPrimitives,
 } from '../types.js';
+import { assertSavepointName } from '../transaction.js';
 import { initThickMode, mapOracleError } from './oracle-errors.js';
 
 /** Secret string for the Oracle adapter (named type: keeps tooling quiet). */
@@ -184,6 +193,8 @@ export interface OracleAdapter extends DriverAdapter {
   commit(): Promise<void>;
   /** Roll back the held `autoCommit: false` transaction and release its session. */
   rollback(): Promise<void>;
+  /** P5 transaction primitives over the held session (docs/transactions.md). */
+  readonly transactions: TransactionPrimitives;
   /** Pooled sessions currently checked out; undefined before the pool exists. */
   connectionsInUse(): number | undefined;
 }
@@ -195,6 +206,33 @@ export interface OracleAdapter extends DriverAdapter {
  * tests an injectable double without a database.
  */
 const REAL_DRIVER = oracledb as unknown as OracleDriverClient;
+
+/**
+ * Unified isolation level -> Oracle transaction-start statement (P5,
+ * docs/transactions.md). READ COMMITTED is the server default (no
+ * statement); SERIALIZABLE must arrive as the transaction's first
+ * statement (live 23ai: ORA-01453 when sent later). Oracle has no READ
+ * UNCOMMITTED and no REPEATABLE READ (ORA-02179, live): the core gates
+ * those against `capabilities.isolationLevels` before any roundtrip, but
+ * the primitives are callable directly too, so this refuses defensively.
+ */
+function oracleIsolationStatement(
+  isolation: TransactionIsolationLevel | undefined,
+): string | undefined {
+  switch (isolation) {
+    case undefined:
+    case 'read-committed':
+      return undefined;
+    case 'serializable':
+      return 'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE';
+    default:
+      throw new ConnectorError(
+        'unsupported-isolation',
+        `[db-connector] oracle: isolation level "${String(isolation)}" is not supported ` +
+          `(capabilities.isolationLevels: read-committed, serializable; docs/capabilities.md)`,
+      );
+  }
+}
 
 /** Compose the Easy Connect string (host:port/service); never logs the password. */
 export function oracleConnectString(options: Pick<OracleAdapterOptions, 'host' | 'port' | 'service'>): string {
@@ -373,6 +411,81 @@ class OracleAdapterImpl implements OracleAdapter {
 
   async rollback(): Promise<void> {
     await this.endTransaction((conn) => conn.rollback());
+  }
+
+  /**
+   * P5 transaction primitives (docs/transactions.md). Oracle has no BEGIN:
+   * eager begin holds the session and, for SERIALIZABLE, sends
+   * `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE` as the transaction's
+   * first statement (live 23ai: ORA-01453 when it arrives later; READ
+   * COMMITTED is the server default and needs no statement). There is no
+   * RELEASE SAVEPOINT statement (ORA-00900), so release is the documented
+   * no-op - Oracle drops savepoints at COMMIT/ROLLBACK anyway.
+   */
+  readonly transactions: TransactionPrimitives = {
+    begin: async (isolation?: TransactionIsolationLevel): Promise<void> => {
+      if (this.held !== undefined) {
+        throw new ConnectorError(
+          'transaction-already-active',
+          '[db-connector] oracle: a transaction is already open on this adapter; ' +
+            'one adapter holds one transaction at a time (docs/transactions.md)',
+        );
+      }
+      const statement = oracleIsolationStatement(isolation);
+      let conn: OracleDriverConnection;
+      this.held = conn = await this.acquire().catch((error: unknown) => {
+        throw mapOracleError(error);
+      });
+      if (statement === undefined) return;
+      try {
+        await conn.execute(statement, [], { autoCommit: false });
+      } catch (error) {
+        this.held = undefined;
+        await this.releaseQuietly(conn);
+        throw mapOracleError(error);
+      }
+    },
+    commit: (): Promise<void> => this.commit(),
+    rollback: (): Promise<void> => this.rollback(),
+    savepoint: async (name: string): Promise<void> => {
+      assertSavepointName(name);
+      // A savepoint may legitimately be the first statement of the
+      // transaction (live: SAVEPOINT on a fresh pooled session starts it).
+      const conn = await this.acquireTransaction();
+      try {
+        await conn.execute(`SAVEPOINT ${name}`, [], { autoCommit: false });
+      } catch (error) {
+        throw mapOracleError(error);
+      }
+    },
+    rollbackToSavepoint: async (name: string): Promise<void> => {
+      assertSavepointName(name);
+      const conn = this.requireHeld('ROLLBACK TO SAVEPOINT');
+      try {
+        await conn.execute(`ROLLBACK TO SAVEPOINT ${name}`, [], { autoCommit: false });
+      } catch (error) {
+        throw mapOracleError(error);
+      }
+    },
+    releaseSavepoint: (name: string): Promise<void> => {
+      assertSavepointName(name);
+      this.requireHeld('RELEASE SAVEPOINT');
+      // Documented no-op: Oracle has no RELEASE SAVEPOINT statement
+      // (ORA-00900 is the server's own answer, live). The savepoint
+      // namespace ends with the transaction; nothing to do here.
+      return Promise.resolve();
+    },
+  };
+
+  private requireHeld(op: string): OracleDriverConnection {
+    const conn = this.held;
+    if (conn === undefined) {
+      throw new ConnectorError(
+        'no-active-transaction',
+        `[db-connector] oracle: ${op} requires an open transaction (none held; docs/transactions.md)`,
+      );
+    }
+    return conn;
   }
 
   connectionsInUse(): number | undefined {

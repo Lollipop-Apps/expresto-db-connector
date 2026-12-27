@@ -378,7 +378,12 @@ function resolveTarget(name: string, raw: unknown, env: Record<string, string | 
     driver === 'oracle'
       ? oracleConnectString({ host, port, service: database })
       : `${host}:${port}/${database}`;
-  const secrets = [...new Set([password, user, host, `${host}:${port}`, connectString])].sort(
+  // The bare database name travels too: pg quotes it verbatim in
+  // "database \"x\" does not exist" abort messages, so it is scrubbed
+  // like the rest of the target material (review N1, 2026-12-27).
+  const secrets = [
+    ...new Set([password, user, host, database, `${host}:${port}`, connectString]),
+  ].sort(
     (a, b) => b.length - a.length,
   );
 

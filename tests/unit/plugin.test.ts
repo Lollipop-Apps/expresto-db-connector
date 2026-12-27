@@ -11,8 +11,8 @@
  * - rollback: setup cleanup closes partially-built pools idempotently
  * - health flip: ok -> not-ok (error) -> ok, plus bounded timeout on a
  *   hanging probe (never waits for the vendor)
- * - redaction: password, user and host never appear in events, logs,
- *   health details or the diagnostics route payload
+ * - redaction: password, user, host and the bare database name never
+ *   appear in events, logs, health details or the diagnostics route payload
  */
 import { describe, expect, it } from 'vitest';
 import type {
@@ -547,6 +547,40 @@ describe('redaction (proof: no password, user or DSN in any plugin output)', () 
     };
     const result = await service(h.bundle).health();
     expect(result.detail).toBe('pg ping failed: connect failed: [redacted]');
+    await h.cleanup();
+  });
+
+  // Review N1 (2026-12-27): the bare database name travels in pg's
+  // `database "x" does not exist` vendor message. It is scrubbed like the
+  // rest of the target material on every emitted surface.
+  it('the bare database name is redacted in events, logs, health and the route', async () => {
+    const h = runPlugin({ ...baseOptions, diagnostics: { enabled: true } });
+    const db = service(h.bundle);
+    h.adapters[0]!.behavior = {
+      kind: 'throw',
+      message: `database "${SECRET_DB}" does not exist`,
+    };
+
+    await expect(db.execute('SELECT 1')).rejects.toBeDefined();
+    const down = await db.health();
+    expect(down.ok).toBe(false);
+    expect(down.detail).toContain('[redacted]');
+
+    let payload: unknown;
+    await h.bundle.controllers[0]?.handler({} as ExtRequest, {
+      json: (body: unknown) => {
+        payload = body;
+      },
+    } as ExtResponse);
+
+    const allOutput = JSON.stringify({
+      events: h.bundle.events,
+      logs: h.bundle.logs,
+      health: down,
+      route: payload,
+    });
+    expect(allOutput).not.toContain(SECRET_DB);
+    expect(allOutput).toContain('[redacted]');
     await h.cleanup();
   });
 });

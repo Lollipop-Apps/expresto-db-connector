@@ -989,7 +989,7 @@ verified against `expresto/docs/plugin-system.md` and
 | `health()` on services | `health()` does a bounded vendor ping (`SELECT 1` / Oracle ping), returns `{ ok, detail }`, never hangs: framework `ops.healthContributorTimeoutMs` is the outer cap, but the adapter must also have an internal query timeout. |
 | `LifecycleHook.STARTUP` | Pool is created lazily/eagerly per options; STARTUP hook logs activation with `ctx.name` only (no secrets, no DSN). |
 | EventBus | Emit namespaced events (`expresto-db-connector.connected|disconnected|error`) with secret-free payloads; subscribe only to documented `expresto-server.*` events. |
-| `registerController` (simple contract) | Optional diagnostics route `/db/health` (opt-in via options), `secure: true`, returns only service statuses - never DSNs, users or passwords. |
+| `registerController` (simple contract) | Optional diagnostics route `/db/health` (opt-in via options), `secure: true`, returns only service statuses - never DSNs, users, passwords or database names. |
 | Cleanup return (rollback) | Setup returns an idempotent cleanup that releases partially-built pools; verified by a startup-failure test (bad password -> abort, no open handles). |
 | SemVer expectations | The plugin entry, options type and event names are public API; follow the framework's documented contract surface, nothing internal. |
 
@@ -1016,8 +1016,10 @@ verified against `expresto/docs/plugin-system.md` and
   peer deps, which no adapter implementation ever was).
 - Dual ESM/CJS exports keep working for the plugin subpath; `types`
   resolve per condition (P0 acceptance pattern).
-- No secrets in logs, events, error messages or the diagnostics route
-  (roadmap P11 redaction rules apply to plugin output too).
+- No secrets in logs, events, error messages or the diagnostics route:
+  password, user, host, connect string and the bare database name are
+  scrubbed from every emitted message (the sentinel contract tests in
+  `tests/unit/plugin.test.ts` pin this rule).
 
 ## Proof it "taugt" (acceptance for phase RP)
 
@@ -1042,7 +1044,7 @@ All five proofs are wired and green:
 | 1 demo boots a real server | `examples/plugin-demo/` (`npm run demo:setup && npm run demo`); subpath entry proven via CJS `module.exports = setup` and ESM named+default `import` of `expresto-db-connector/plugin` |
 | 2 health/services + flip | live suite `tests/integration/plugin.test.ts` (spawns the demo, asserts `/__health`, `/__services`, JWT route 401/200, TCP-path kill flips ok:false bounded with 503 readiness, recovery flips back) |
 | 3 SIGTERM + rollback | same suite: SIGTERM exits 0 well inside the F1 budget with the `pool closed` log; wrong password aborts `createServer()` fail-closed, framework rolls the plugin back, cleanup closes the pool, exit non-zero, no secret in any output |
-| 4 contract tests | `tests/unit/plugin.test.ts` (27 DB-free tests: fake ctx + fake adapters cover config fail-closed incl. unknown-key typo protection, rollback idempotency in reverse close order, health flip incl. bounded timeout on a hanging probe, redaction of events/logs/health/diagnostics with sentinel secrets) |
+| 4 contract tests | `tests/unit/plugin.test.ts` (28 DB-free tests: fake ctx + fake adapters cover config fail-closed incl. unknown-key typo protection, rollback idempotency in reverse close order, health flip incl. bounded timeout on a hanging probe, redaction of events/logs/health/diagnostics with sentinel secrets incl. the bare database name) |
 | 5 docs | this page + README plugin snippet |
 
 Verified framework-1.4.0 findings while implementing (from the shipped

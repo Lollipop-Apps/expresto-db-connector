@@ -27,7 +27,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { existsSync, mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,13 +65,22 @@ try {
   }
 }
 
-/** Env for the demo child, built via computed keys (no secret-shaped literals). */
+/** Every integration-harness driver variable (docs/testing.md, all 3 drivers). */
+const DRIVER_ENV_KEY = /^DBCONN_(?:PG|MARIADB|ORACLE)_/;
+
+/** Env for the demo child, built via computed keys (no secret-shaped literals).
+ * Driver-blind by design (review B1, 2026-12-27): the demo's collectTargets()
+ * turns ANY DBCONN_<DRIVER>_HOST into a service, so the child must never
+ * inherit another driver's env - neither the outer shell's nor an override's.
+ * ALL three drivers are stripped first; the test then sets exactly what it
+ * intends (pg only). A pg-only strip booted a real mariadb demo in the P12
+ * full-matrix run and timed the offline guard out. */
 function demoEnv(t: { host: string; port: number; user: string; password: string; database: string } | undefined, port: number, overrides: Record<string, string> = {}): Record<string, string> {
   const env: Record<string, string> = { ...process.env, ...overrides } as Record<string, string>;
   env['DEMO_' + 'PORT'] = String(port);
   env['DEMO_HOST'] = '127.0.0.1';
-  for (const key of ['HOST', 'PORT', 'USER', 'PASSWORD', 'DBNAME']) {
-    delete env[`DBCONN_PG_${key}`];
+  for (const key of Object.keys(env)) {
+    if (DRIVER_ENV_KEY.test(key)) delete env[key];
   }
   if (t !== undefined) {
     env['DBCONN_PG' + '_HOST'] = t.host;
@@ -308,27 +317,93 @@ describe.skipIf(skipReason !== undefined || distMissing || pluginUnresolvable)('
     expect(demo.output).not.toContain(wrong);
     expect(demo.output).not.toContain(target!.password);
   }, 60_000);
+
+  // Review N1 (2026-12-27): pg quotes the bare database name verbatim in
+  // `database "x" does not exist`; the plugin scrubs it like every other
+  // target secret. Real credentials, nonexistent db -> eager startup abort;
+  // the sentinel must appear in NEITHER the demo's stdout/stderr nor the
+  // framework's application.log (events/health surfaces: unit contract test).
+  it('aborts fail-closed on a wrong database name with the db name redacted everywhere', async () => {
+    const wrongDb = 'rp' + '_sentinel_db_x9';
+    const port = await freePort();
+    const logDir = mkdtempSync(join(tmpdir(), 'rp-dbredact-'));
+    const demo = await DemoProcess.start(
+      demoEnv({ ...target!, database: wrongDb }, port, { DEMO_LOG_DIR: logDir }),
+    );
+    children.push(demo);
+    const code = await demo.exitWithin(30_000);
+    expect(code).not.toBe(0);
+    expect(demo.output).toContain('startup aborted');
+    expect(demo.output).toContain('ping failed');
+    expect(demo.output).toContain('[redacted]');
+    expect(demo.output).not.toContain(wrongDb);
+    expect(demo.output).not.toContain(target!.password);
+    const logFile = join(logDir, 'application.log');
+    expect(existsSync(logFile)).toBe(true);
+    // framework 1.4.0 serializes the hook error object as {} in the log
+    // line - the message itself only lands on stderr; the proof here is
+    // that the abort IS logged and the sentinel appears nowhere in it.
+    const logText = readFileSync(logFile, 'utf8');
+    expect(logText).toContain('Error in hook [startup]');
+    expect(logText).not.toContain(wrongDb);
+  }, 60_000);
 });
 
-// Offline wiring guard (S2187: static test without a live target): the
-// demo must fail loudly and early when neither dist nor a target exist,
-// never serve half-configured. Runs in every CI job.
-it('plugin demo fails fast without a resolvable plugin dist or target', async () => {
-  if (distMissing) {
-    console.log('[db-connector] plugin-live: offline guard skipped (dist/ missing - run npm run build)');
-    return;
-  }
-  const port = await freePort();
-  const env = demoEnv(undefined, port);
-  for (const key of ['HOST', 'PORT', 'USER', 'PASSWORD', 'DBNAME']) {
-    delete env[`DBCONN_PG_${key}`];
-  }
-  const demo = await DemoProcess.start(env);
-  try {
-    const code = await demo.exitWithin(15_000);
-    expect(code).not.toBe(0);
-    expect(demo.output).toMatch(/No database target configured|not resolvable/);
-  } finally {
-    await demo.forceStop();
-  }
-}, 30_000);
+// Offline wiring guards (S2187: static tests without a live target): the
+// demo must fail loudly and early when no target is configured, never
+// serve half-configured. Run in every CI job.
+// B1 regression lock (review 2026-12-27): the OUTER environment may
+// legitimately export any single driver's DBCONN_* set - the P12 full
+// matrix exports all three. demoEnv() strips every driver before spawn,
+// so the child always sees zero targets. One case per driver proves the
+// strip is driver-blind: if it ever regresses to a single driver, the
+// foreign-driver cases go red because collectTargets() takes the sentinel
+// HOST and the demo runs a real eager startup attempt (startup abort on
+// the closed port) instead of the "No database target configured" exit.
+const OFFLINE_CASES = [
+  { label: 'no outer driver env', driver: undefined },
+  { label: 'pg-only outer env', driver: 'pg' },
+  { label: 'mariadb-only outer env', driver: 'mariadb' },
+  { label: 'oracle-only outer env', driver: 'oracle' },
+] as const;
+
+const GUARD_HOST = '127.0.0.1';
+const GUARD_USER = 'offline' + '-guard-user';
+const GUARD_PW = 'offline' + '-guard-pw';
+const GUARD_DB = 'offline' + '_guard_db';
+
+for (const offline of OFFLINE_CASES) {
+  it(`plugin demo fails fast without a resolvable plugin dist or target (${offline.label})`, async () => {
+    if (distMissing) {
+      console.log('[db-connector] plugin-live: offline guard skipped (dist/ missing - run npm run build)');
+      return;
+    }
+    const port = await freePort();
+    const overrides: Record<string, string> = {};
+    if (offline.driver !== undefined) {
+      // Fully configured sentinel for exactly this driver, dialing a closed
+      // local port (immediate ECONNREFUSED, never a foreign live target).
+      const prefix = `DBCONN_${offline.driver.toUpperCase()}`;
+      const closed = await freePort();
+      const dbVar =
+        offline.driver === 'pg' ? 'DBNAME' : offline.driver === 'mariadb' ? 'DATABASE' : 'SERVICE';
+      overrides[prefix + '_HOST'] = GUARD_HOST;
+      overrides[prefix + '_PORT'] = String(closed);
+      overrides[prefix + '_USER'] = GUARD_USER;
+      overrides[prefix + '_PASSWORD'] = GUARD_PW;
+      overrides[prefix + '_' + dbVar] = GUARD_DB;
+    }
+    const env = demoEnv(undefined, port, overrides);
+    const demo = await DemoProcess.start(env);
+    try {
+      const code = await demo.exitWithin(15_000);
+      expect(code).not.toBe(0);
+      expect(demo.output).toMatch(/No database target configured|not resolvable/);
+      // the sentinel must never surface in the child output either way
+      expect(demo.output).not.toContain(GUARD_USER);
+      expect(demo.output).not.toContain(GUARD_PW);
+    } finally {
+      await demo.forceStop();
+    }
+  }, 30_000);
+}

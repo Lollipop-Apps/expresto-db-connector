@@ -27,18 +27,16 @@
  */
 import oracledb from 'oracledb';
 import { getCapabilities } from '../capabilities.js';
-import { normalizeBinds } from '../bind-normalize.js';
-import { scanPlaceholders } from '../bind-scan.js';
-import { ConnectorError } from '../errors.js';
-import type { NormalizedBinds } from '../bind-normalize.js';
+import { chunkRows } from '../batch.js';
+import { ConnectorError, withRowIndex } from '../errors.js';
 import type { DriverName } from '../capabilities.js';
 import type {
+  AdapterBatchRequest,
+  AdapterBatchResult,
   AdapterExecuteRequest,
-  Bindings,
   Capabilities,
   ColumnMetaData,
   DriverAdapter,
-  ExtraBindsPolicy,
   NormalizedBind,
   ResolvedBindMode,
   ResultSet,
@@ -155,40 +153,16 @@ export interface OracleDriverResult {
   dmlRowCounts?: number[];
 }
 
-/** Per-`executeMany` options (P2 adapter-level; P6 unifies it in the core). */
-export interface OracleExecuteManyOptions {
-  /** Unified default `true` (JDBC autocommit parity). */
-  autoCommit?: boolean;
-  /** Strictness escape hatch for surplus bind values; default `error`. */
-  extraBinds?: ExtraBindsPolicy;
-  /** Oracle-native per-row error collection (capabilities.perRowBatchErrors). */
-  batchErrors?: boolean;
-  /** Passed through to the vendor `executeMany()` unfiltered. */
-  vendorOptions?: Record<string, unknown>;
-}
-
-/** ResultSet of a batch run; `batchErrors` entries are mapped connector errors. */
-export interface OracleExecuteManyResult extends ResultSet {
-  batchErrors?: ConnectorError[];
-  /** Per-row affected counts when the vendor reports them. */
-  dmlRowCounts?: number[];
-}
-
 /** The Oracle adapter: DriverAdapter plus the P2 pool/transaction primitives. */
 export interface OracleAdapter extends DriverAdapter {
   readonly mode: OracleDriverMode;
   /**
    * Array DML on the vendor-native `executeMany` (capabilities
-   * `batchMechanism: 'native-batch'`, roadmap P6 mechanism). Rows must be
-   * homogeneous; strictness runs per row through the core normalizer.
-   * Note: normalization warnings of batch rows are not wired to the event
-   * seam until the unified `executeMany` lands in P6.
+   * `batchMechanism: 'native-batch'`): the P6 batch primitive behind the
+   * unified `Connection.executeMany` (docs/contract.md). Rows arrive
+   * normalized by the core; `perRowErrors` arrives capability-gated.
    */
-  executeMany(
-    sql: string,
-    rows: readonly Bindings[],
-    options?: OracleExecuteManyOptions,
-  ): Promise<OracleExecuteManyResult>;
+  executeBatch(request: AdapterBatchRequest): Promise<AdapterBatchResult>;
   /** Commit the held `autoCommit: false` transaction and release its session. */
   commit(): Promise<void>;
   /** Roll back the held `autoCommit: false` transaction and release its session. */
@@ -348,43 +322,58 @@ class OracleAdapterImpl implements OracleAdapter {
     return normalizeResult(raw, request.binds);
   }
 
-  async executeMany(
-    sql: string,
-    rows: readonly Bindings[],
-    options: OracleExecuteManyOptions = {},
-  ): Promise<OracleExecuteManyResult> {
-    if (!Array.isArray(rows)) {
-      throw new TypeError('[db-connector] oracle executeMany: rows must be an array of bind sets');
-    }
-    if (rows.length === 0) {
-      return { rowCount: 0 }; // no roundtrip for an empty batch (JDBC parity)
-    }
-    const autoCommit = options.autoCommit ?? true;
-    const policy = options.extraBinds ?? 'error';
-    const scan = scanPlaceholders(sql);
-    const normalizedRows = rows.map((row) => normalizeBinds(scan, row, policy));
-    const bindDefs = buildExecuteManyBindDefs(normalizedRows, this.client);
-    const vendorRows = normalizedRows.map((row) => toVendorBinds(row.binds, row.mode, this.client));
-    const vendorOptions: Record<string, unknown> = {
-      ...(options.vendorOptions ?? {}),
-      autoCommit,
-      ...(options.batchErrors === true ? { batchErrors: true } : {}),
-      ...(bindDefs === undefined ? {} : { bindDefs }),
-    };
-
+  /**
+   * P6 batch primitive (mechanism `native-batch`): array DML on the
+   * vendor `executeMany`, one call per chunk of at most `chunkSize` rows
+   * (core chunking via `chunkRows`). The vendor quirk honored since P2
+   * (verified live, driver JSDoc confirms): with `batchErrors` the driver
+   * starts a transaction but NEVER commits it, even when autoCommit is
+   * true - the contract's autoCommit means "successful work persists"
+   * (JDBC parity), so the connector commits the valid rows itself before
+   * releasing the session; with autoCommit:false the session stays held
+   * for the application's commit()/rollback().
+   */
+  async executeBatch(request: AdapterBatchRequest): Promise<AdapterBatchResult> {
+    const { sql, bindMode, rows, autoCommit, perRowErrors } = request;
+    const chunks = chunkRows(rows, request.chunkSize);
     const held = !autoCommit;
     const conn = held ? await this.acquireTransaction() : await this.acquire();
-    let raw: OracleDriverResult;
+    const dmlRowCounts: number[] = [];
+    const batchErrors: ConnectorError[] = [];
+    let outBinds: Record<string, unknown[]> | undefined;
+    let rowCount = 0;
+    let rowOffset = 0;
     try {
-      raw = await conn.executeMany(sql, vendorRows, vendorOptions);
-      // Vendor quirk (verified live, driver JSDoc confirms): with
-      // batchErrors the driver starts a transaction but NEVER commits it,
-      // even when autoCommit is true - the application must decide. The
-      // contract's autoCommit: true means "successful work persists"
-      // (JDBC autocommit parity), so the connector commits the valid rows
-      // itself before releasing the session; with autoCommit: false the
-      // session stays held for the app's commit()/rollback().
-      if (!held && options.batchErrors === true) {
+      for (const chunk of chunks) {
+        const bindDefs = buildExecuteManyBindDefs(chunk, bindMode, this.client);
+        const vendorRows = chunk.map((row) => toVendorBinds(row, bindMode, this.client));
+        const vendorOptions: Record<string, unknown> = {
+          ...(request.vendorOptions ?? {}),
+          autoCommit,
+          ...(perRowErrors ? { batchErrors: true } : {}),
+          ...(bindDefs === undefined ? {} : { bindDefs }),
+        };
+        const raw: OracleDriverResult = await conn.executeMany(sql, vendorRows, vendorOptions);
+        if (typeof raw.rowsAffected === 'number') rowCount += raw.rowsAffected;
+        if (raw.dmlRowCounts !== undefined) dmlRowCounts.push(...raw.dmlRowCounts);
+        if (raw.batchErrors !== undefined) {
+          raw.batchErrors.forEach((entry, position) => {
+            // Vendor fact (P2, live): batchErrors entries carry the
+            // 0-based row of the failing iteration in `offset`; the array
+            // position is the fallback. Both are chunk-local, the
+            // contract wants the global row index.
+            const offset = (entry as { offset?: unknown }).offset;
+            const local = typeof offset === 'number' ? offset : position;
+            batchErrors.push(withRowIndex(mapOracleError(entry), rowOffset + local));
+          });
+        }
+        if (raw.outBinds !== undefined) {
+          const transposed = transposeManyOutBinds(raw.outBinds, chunk[0] ?? []);
+          outBinds = mergeManyOutBinds(outBinds, transposed);
+        }
+        rowOffset += chunk.length;
+      }
+      if (!held && perRowErrors) {
         await conn.commit();
       }
     } catch (error) {
@@ -393,15 +382,10 @@ class OracleAdapterImpl implements OracleAdapter {
     }
     if (!held) await this.release(conn);
 
-    const result: OracleExecuteManyResult = {};
-    if (raw.rowsAffected !== undefined) result.rowCount = raw.rowsAffected;
-    if (raw.dmlRowCounts !== undefined) result.dmlRowCounts = raw.dmlRowCounts;
-    if (raw.batchErrors !== undefined) {
-      result.batchErrors = raw.batchErrors.map((entry) => mapOracleError(entry));
-    }
-    if (raw.outBinds !== undefined) {
-      result.outBinds = transposeManyOutBinds(raw.outBinds, normalizedRows);
-    }
+    const result: AdapterBatchResult = { rowCount };
+    if (dmlRowCounts.length > 0) result.dmlRowCounts = dmlRowCounts;
+    if (batchErrors.length > 0) result.batchErrors = batchErrors;
+    if (outBinds !== undefined) result.outBinds = outBinds;
     return result;
   }
 
@@ -723,15 +707,15 @@ function normalizeResult(raw: OracleDriverResult, binds: readonly NormalizedBind
  */
 function transposeManyOutBinds(
   vendorOut: Record<string, unknown> | readonly unknown[],
-  rows: readonly NormalizedBinds[],
-): Record<string, unknown> {
+  rows: readonly NormalizedBind[],
+): Record<string, unknown[]> {
   const transposed: Record<string, unknown[]> = {};
   if (!Array.isArray(vendorOut)) {
     // named binds without per-iteration array (defensive: vendor shape
     // is an array here, pass through anything else unchanged)
-    return { ...(vendorOut as Record<string, unknown>) };
+    return { ...(vendorOut as Record<string, unknown[]>) };
   }
-  const firstBinds = rows[0]?.binds ?? [];
+  const firstBinds = rows;
   if (firstBinds.some((bind) => bind.name !== undefined)) {
     for (const iteration of vendorOut as readonly Record<string, unknown>[]) {
       for (const [name, value] of Object.entries(iteration ?? {})) {
@@ -749,6 +733,20 @@ function transposeManyOutBinds(
   return transposed;
 }
 
+/** Append one chunk's transposed OUT rows to the batch accumulator. */
+function mergeManyOutBinds(
+  acc: Record<string, unknown[]> | undefined,
+  chunkOut: Record<string, unknown>,
+): Record<string, unknown[]> {
+  const merged: Record<string, unknown[]> = { ...(acc ?? {}) };
+  for (const [key, value] of Object.entries(chunkOut)) {
+    const list = (merged[key] ??= []);
+    if (Array.isArray(value)) list.push(...value);
+    else list.push(value);
+  }
+  return merged;
+}
+
 // ---------------------------------------------------------------------------
 // executeMany bindDefs (vendor requirement: bindDefs entries for STRING
 // need a maxSize; verified live: omitting it raises NJS-057)
@@ -758,30 +756,29 @@ function transposeManyOutBinds(
  * Build vendor `bindDefs` when a batch needs them (any OUT/INOUT bind,
  * any declared type or size). When every row is plain IN with derived
  * types, `undefined` is returned and the vendor infers from the data -
- * the probe-verified default path. Rows must be homogeneous; the first
- * row defines the slot shape (vendor requirement).
+ * the probe-verified default path. Rows are core-normalized and
+ * homogeneous; the first row defines the slot shape (vendor requirement).
  */
 function buildExecuteManyBindDefs(
-  rows: readonly NormalizedBinds[],
+  rows: readonly NormalizedBind[][],
+  bindMode: ResolvedBindMode,
   client: OracleDriverClient,
 ): Record<string, unknown> | unknown[] | undefined {
   const first = rows[0];
-  if (first === undefined || first.binds.length === 0) return undefined;
-  const positional = first.mode === 'positional';
+  if (first === undefined || first.length === 0) return undefined;
+  const positional = bindMode === 'positional';
 
   const needsDefs = rows.some((row) =>
-    row.binds.some(
+    row.some(
       (bind) => bind.dir !== 'in' || (!bind.typeDerived && bind.type !== undefined) || bind.maxSize !== undefined || bind.maxArraySize !== undefined,
     ),
   );
   if (!needsDefs) return undefined;
 
-  const slotCount = first.binds.length;
+  const slotCount = first.length;
   const defs: unknown[] = [];
   for (let slot = 0; slot < slotCount; slot += 1) {
-    const slotBinds = rows
-      .map((row) => row.binds[slot])
-      .filter((bind): bind is NormalizedBind => bind !== undefined);
+    const slotBinds = rows.map((row) => row[slot]).filter((bind): bind is NormalizedBind => bind !== undefined);
     const exemplar = slotBinds.find((bind) => bind.dir !== 'in') ?? slotBinds[0];
     if (exemplar === undefined) continue;
     const type = vendorBindType(exemplar, client);
@@ -807,7 +804,7 @@ function buildExecuteManyBindDefs(
 
   if (positional) return defs;
   const named: Record<string, unknown> = {};
-  first.binds.forEach((bind, slot) => {
+  first.forEach((bind, slot) => {
     named[bind.name as string] = defs[slot];
   });
   return named;

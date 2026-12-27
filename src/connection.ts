@@ -8,6 +8,7 @@
  */
 import { maskSql, scanPlaceholders } from './bind-scan.js';
 import { normalizeBinds, requiresOutBinds } from './bind-normalize.js';
+import { runExecuteMany } from './batch.js';
 import { asConnectorError, ConnectorContractError } from './errors.js';
 import type { ConnectorWarningEvent, ConnectionEventName, ConnectionEvents } from './events.js';
 import { runWithTransaction } from './transaction.js';
@@ -16,6 +17,8 @@ import type {
   Capabilities,
   Connection,
   DriverAdapter,
+  ExecuteManyOptions,
+  ExecuteManyResult,
   ExecuteOptions,
   ExtraBindsPolicy,
   ResultSet,
@@ -164,6 +167,17 @@ export function createConnection(adapter: DriverAdapter): Connection {
     },
 
     execute,
+
+    executeMany(
+      sql: string,
+      rows: readonly Bindings[],
+      options?: ExecuteManyOptions,
+    ): Promise<ExecuteManyResult> {
+      // P6 unified batching: per-row strictness and capability gates run
+      // before any roundtrip, the mechanism comes from the adapter's
+      // capability entry only (src/batch.ts, docs/contract.md).
+      return runExecuteMany(adapter, execute, emit, sql, rows, options);
+    },
 
     withTransaction<T>(
       work: (tx: Transaction) => Promise<T>,

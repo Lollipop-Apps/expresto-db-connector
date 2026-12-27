@@ -20,6 +20,7 @@ import type {
   MariaDbDriverClient,
   MariaDbDriverConnection,
   MariaDbDriverPool,
+  MariaDbDriverResult,
   MariaDbAdapterOptions,
 } from '../../src/adapters/mariadb';
 import {
@@ -48,7 +49,25 @@ function sqlError(errno: number, sqlState: string, code: string, message: string
   return error;
 }
 
-function column(overrides: Partial<MariaDbColumn> & { name: string }): MariaDbColumn {
+/**
+ * Column-override shape for the helper below. Explicit fields, not
+ * `Partial<MariaDbColumn>`: the vendor interface declares `name()` as a
+ * METHOD and carries an index signature, so Partial/Omit intersections
+ * collapse both (`name` becomes `(() => string) & string`, fields become
+ * `unknown` - TS 6 rejects the literal call sites).
+ */
+interface ColumnOverrides {
+  name: string;
+  columnType?: number;
+  columnLength?: number;
+  flags?: number;
+  scale?: number;
+  type?: string;
+  dataTypeName?: string;
+  collation?: { name?: string; isBinary?: boolean; [extra: string]: unknown };
+}
+
+function column(overrides: ColumnOverrides): MariaDbColumn {
   const name = overrides.name;
   return {
     name: () => name,
@@ -85,16 +104,16 @@ class FakeConnection implements MariaDbDriverConnection {
   releases = 0;
   pool: FakePool | undefined;
 
-  async execute(command: MariaDbCommand): Promise<unknown> {
+  async execute(command: MariaDbCommand): Promise<MariaDbDriverResult> {
     this.commands.push(command);
     if (this.failWith !== undefined) throw this.failWith;
-    return this.result;
+    return this.result as MariaDbDriverResult;
   }
 
-  async batch(command: MariaDbBatchCommand): Promise<unknown> {
+  async batch(command: MariaDbBatchCommand): Promise<MariaDbDriverResult | readonly MariaDbDriverResult[]> {
     this.batchCommands.push(command);
     if (this.failBatchWith !== undefined) throw this.failBatchWith;
-    return this.batchResult;
+    return this.batchResult as MariaDbDriverResult | readonly MariaDbDriverResult[];
   }
 
   async beginTransaction(): Promise<void> {

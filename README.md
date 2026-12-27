@@ -1,6 +1,6 @@
 ---
 title: README
-description: Project entry point - what the connector is, driver list, current status (P1 core + Oracle + MariaDB adapters), docs map. Read first.
+description: Project entry point - what the connector is, driver list, current status (P1 core + Oracle + MariaDB + PostgreSQL adapters, expresto plugin entry), docs map. Read first.
 group: Getting Started
 order: 10
 full: true
@@ -43,12 +43,14 @@ the unified error family, the capability model and event hooks -
 plus the P2 **Oracle adapter** as the reference implementation of the
 contract: node-oracledb thin by default, thick as a validated option,
 vendor pool, transaction primitives and error/metadata mapping
-([docs/adapters-oracle.md](docs/adapters-oracle.md)), and the P3
+([docs/adapters-oracle.md](docs/adapters-oracle.md)), the P3
 **MariaDB adapter**: native named placeholders over the mandatory
 `execute()`/prepared routing, vendor pool, native batch and
-error/metadata mapping ([docs/adapters-mariadb.md](docs/adapters-mariadb.md)).
-The PostgreSQL adapter follows in P4. No database is required for any
-test.
+error/metadata mapping ([docs/adapters-mariadb.md](docs/adapters-mariadb.md)),
+and the P4 **PostgreSQL adapter**: `:name` bind translation with an
+adversarial golden corpus, per-client prepared-statement cache and pool
+primitives ([docs/adapters-postgres.md](docs/adapters-postgres.md)).
+No database is required for any test.
 
 `npm test` is green without any database: unit tests always run, and the
 per-driver integration suites (oracle, pg, mariadb) skip cleanly until a
@@ -56,6 +58,41 @@ target is configured via `DBCONN_*` environment variables. See
 [docs/testing.md](docs/testing.md) for the full configuration reference
 and [docs/db-test-images.md](docs/db-test-images.md) for the test
 instances on the internal test host.
+
+## Use as expresto plugin
+
+The package exposes a plugin entry as the subpath
+`expresto-db-connector/plugin` (default-exported `ExprestoPlugin`;
+`expresto-server >= 1.4.0` is an optional peerDependency, never
+bundled). Copy-paste config shape:
+
+```json
+{
+  "plugins": [
+    {
+      "name": "db-connector",
+      "module": "expresto-db-connector/plugin",
+      "options": {
+        "eager": true,
+        "diagnostics": { "enabled": true },
+        "targets": {
+          "db": { "driver": "pg" }
+        }
+      }
+    }
+  ]
+}
+```
+
+A target with only `driver` resolves host/port/user/password/database
+from `DBCONN_PG_*` (or `DBCONN_MARIADB_*` / `DBCONN_ORACLE_*`)
+environment variables; explicit options win. Each target becomes a
+lifecycle service (`db`, `db:reporting`, ...) with a bounded vendor-ping
+`health()`, idempotent pool `shutdown()` and namespaced events. Full
+contract mapping and the verified framework-1.4.0 findings:
+[docs/expresto-plugin.md](docs/expresto-plugin.md). A runnable server
+wired to this plugin lives in [`examples/plugin-demo/`](examples/plugin-demo/)
+(`npm run demo:setup && npm run demo` after `npm run build`).
 
 ## AI-agent-ready documentation
 

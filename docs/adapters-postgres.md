@@ -1,6 +1,6 @@
 ---
 title: PostgreSQL adapter (P4)
-description: The pg adapter on the unified contract - :name bind translation, per-client prepared cache, client-scoped transactions and the numeric fidelity rule.
+description: PostgreSQL adapter on node-postgres - :name bind translation with golden corpus, per-client prepared-statement cache, vendor pool and transaction primitives, error and metadata mapping. Read when working on or against the PostgreSQL adapter.
 group: Adapters
 order: 30
 full: true

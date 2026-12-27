@@ -14,6 +14,7 @@ import {
   ORACLE_TO_CONTRACT_CODES,
 } from '../../src/adapters/oracle-errors';
 import type {
+  OracleAdapter,
   OracleDriverClient,
   OracleDriverConnection,
   OracleDriverPool,
@@ -571,6 +572,75 @@ describe('pool and transaction primitives (criterion 4, offline half)', () => {
     pool.failWith = Object.assign(new Error('ORA-00942: table or view does not exist'), { code: 'ORA-00942' });
     await expect(adapter.execute(request({ sql: 'SELECT * FROM nope' }))).rejects.toBeInstanceOf(ConnectorError);
     expect(adapter.connectionsInUse()).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P5 dialect pins (roadmap P5, docs/transactions.md)
+//
+// Oracle dialect facts (live 23ai): there is no BEGIN statement at all,
+// SERIALIZABLE arrives as the transaction's FIRST statement
+// `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE`, and there is NO RELEASE
+// SAVEPOINT statement (ORA-00900) - release is the documented no-op. The
+// unified runner suite is dialect-neutral, so these fake-connection pins
+// are the only offline guard: handing Oracle the pg/Maria `RELEASE
+// SAVEPOINT x` template must turn THIS suite red (review N1, t_ad4c61a6).
+// ---------------------------------------------------------------------------
+
+describe('oracle adapter: P5 dialect pins (savepoint/isolation SQL over the fake connection)', () => {
+  function wired(): { client: FakeClient; adapter: OracleAdapter; pool: () => FakePool; conn: () => FakeConnection } {
+    const client = makeFakeClient();
+    const adapter = createOracleAdapter(baseOptions(), { client });
+    const pool = () => client.pools[0] as FakePool;
+    const conn = () => pool().connections[0] as FakeConnection;
+    return { client, adapter, pool, conn };
+  }
+
+  function primitives(adapter: OracleAdapter) {
+    const tx = adapter.transactions;
+    if (tx === undefined) throw new Error('oracle adapter must provide transaction primitives (P5)');
+    return tx;
+  }
+
+  it('serializable arrives as SET TRANSACTION ISOLATION LEVEL SERIALIZABLE, the first statement', async () => {
+    const { adapter, conn } = wired();
+    await primitives(adapter).begin('serializable');
+    const calls = conn().calls;
+    expect(calls.map((call) => call.sql)).toEqual(['SET TRANSACTION ISOLATION LEVEL SERIALIZABLE']);
+    expect(calls[0]!.options).toMatchObject({ autoCommit: false });
+    await adapter.close();
+  });
+
+  it('read-committed is the server default: session held, no statement at all (Oracle has no BEGIN)', async () => {
+    const { adapter, pool, conn } = wired();
+    await primitives(adapter).begin('read-committed');
+    expect(pool().connections).toHaveLength(1);
+    expect(conn().calls).toEqual([]);
+    await adapter.close();
+  });
+
+  it('unsupported levels refuse before the roundtrip: not even a pool is created', async () => {
+    const { client, adapter } = wired();
+    for (const level of ['read-uncommitted', 'repeatable-read'] as const) {
+      await expect(primitives(adapter).begin(level)).rejects.toMatchObject({ code: 'unsupported-isolation' });
+    }
+    expect(client.pools).toHaveLength(0); // zero checkouts, zero statements (K4 gate)
+    await adapter.close();
+  });
+
+  it('SAVEPOINT and ROLLBACK TO SAVEPOINT cross the wire; RELEASE never does (no-op, ORA-00900)', async () => {
+    const { adapter, conn } = wired();
+    const tx = primitives(adapter);
+    await tx.begin();
+    await tx.savepoint('x');
+    await tx.rollbackToSavepoint('x');
+    await tx.releaseSavepoint('x'); // documented no-op: Oracle drops savepoints at COMMIT/ROLLBACK
+    const calls = conn().calls;
+    expect(calls.map((call) => call.sql)).toEqual(['SAVEPOINT x', 'ROLLBACK TO SAVEPOINT x']);
+    expect(calls.some((call) => /RELEASE/i.test(call.sql))).toBe(false);
+    await tx.commit();
+    expect(conn().commits).toBe(1);
+    await adapter.close();
   });
 });
 

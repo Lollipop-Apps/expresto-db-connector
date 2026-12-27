@@ -21,7 +21,12 @@ import type {
 } from '../../src/adapters/pg';
 import { CAPABILITY_MATRIX } from '../../src/capabilities';
 import { isConnectorError } from '../../src/errors';
-import type { AdapterExecuteRequest, NormalizedBind, ResolvedBindMode } from '../../src/types';
+import type {
+  AdapterExecuteRequest,
+  NormalizedBind,
+  ResolvedBindMode,
+  TransactionIsolationLevel,
+} from '../../src/types';
 
 // ---------------------------------------------------------------------------
 // doubles
@@ -442,6 +447,58 @@ describe('pg adapter: client-scoped transactions (roadmap matrix row 2)', () => 
     const client = pool.clients[0]!;
     expect(client.released).toBe(true);
     expect(client.texts()).toEqual(['SELECT $1']);
+    expect(adapter.connectionsInUse()).toBe(0);
+    await adapter.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P5 dialect pins (roadmap P5, docs/transactions.md)
+//
+// The unified runner suite (tests/unit/transactions.test.ts) runs against a
+// dialect-neutral double, so these fake-driver pins are the ONLY offline
+// guard on the adapter-side SQL templates. Swapping a template between
+// dialects (e.g. handing Oracle the pg `RELEASE SAVEPOINT x` sentence) must
+// turn THIS suite red - not only the live lane (review N1, t_ad4c61a6).
+// ---------------------------------------------------------------------------
+
+describe('pg adapter: P5 dialect pins (savepoint/isolation SQL over the fake driver)', () => {
+  it('eager begin maps every unified level to BEGIN ISOLATION LEVEL <pg SQL>', async () => {
+    const expected: ReadonlyArray<[TransactionIsolationLevel, string]> = [
+      ['read-uncommitted', 'BEGIN ISOLATION LEVEL READ UNCOMMITTED'],
+      ['read-committed', 'BEGIN ISOLATION LEVEL READ COMMITTED'],
+      ['repeatable-read', 'BEGIN ISOLATION LEVEL REPEATABLE READ'],
+      ['serializable', 'BEGIN ISOLATION LEVEL SERIALIZABLE'],
+    ];
+    for (const [level, sql] of expected) {
+      const { adapter, pool } = makeAdapter();
+      await adapter.transactions.begin(level);
+      expect(pool.clients[0]!.texts()).toEqual([sql]);
+      await adapter.close();
+    }
+  });
+
+  it('begin without a level stays a plain BEGIN (no isolation clause)', async () => {
+    const { adapter, pool } = makeAdapter();
+    await adapter.transactions.begin();
+    expect(pool.clients[0]!.texts()).toEqual(['BEGIN']);
+    await adapter.close();
+  });
+
+  it('savepoint triple is pg dialect over the wire, in call order', async () => {
+    const { adapter, pool } = makeAdapter();
+    await adapter.transactions.begin();
+    await adapter.transactions.savepoint('x');
+    await adapter.transactions.rollbackToSavepoint('x');
+    await adapter.transactions.releaseSavepoint('x');
+    await adapter.transactions.commit();
+    expect(pool.clients[0]!.texts()).toEqual([
+      'BEGIN',
+      'SAVEPOINT x',
+      'ROLLBACK TO SAVEPOINT x',
+      'RELEASE SAVEPOINT x',
+      'COMMIT',
+    ]);
     expect(adapter.connectionsInUse()).toBe(0);
     await adapter.close();
   });

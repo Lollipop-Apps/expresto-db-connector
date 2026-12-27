@@ -92,16 +92,22 @@ nichts.
 
 ## Array-DML: natives Batch (capabilities `batchMechanism: 'native-batch'`)
 
-`adapter.executeMany(sql, rows)` nutzt das Vendor-`batch()`
-(COM_STMT_BULK_EXECUTE). Verhalten laut Matrix und live bestätigt:
-Abbruch beim ersten Fehler ohne Zeilendetails
+Der vereinheitlichte Eintritt `Connection.executeMany` (P6,
+docs/contract.md) läuft über das Adapter-Primitiv `executeBatch`, das das
+Vendor-`batch()` (COM_STMT_BULK_EXECUTE) pro Chunk aufruft. Verhalten laut
+Matrix und live bestätigt: Abbruch beim ersten Fehler ohne Zeilendetails
 (`batchAbortOnFirstError: true`, `perRowBatchErrors: false`); der
-gemappte Vendor-Fehler wird geworfen. `rowCount` ist die Summe der
+gemappte Vendor-Fehler wird geworfen und trägt bewusst **keinen**
+`rowIndex` (der Vendor nennt die fehlernde Zeile nicht; wer
+`perRowErrors` verlangt, wird vom Kern-Gate vor dem Roundtrip mit
+`unsupported-per-row-errors` abgewiesen). `rowCount` ist die Summe der
 gemeldeten affectedRows, `dmlRowCounts` die Liste je Zeile. Live-
-Beobachtung 12.3: ein abgebrochener Bulk ließ **keine** Zeilen angewendet,
-auch keine vor der fehlerhaften Zeile. Leere `rows`-Liste: `rowCount 0`
-ohne Roundtrip. Homogene Zeilenform (Named/Positional) verlangt der
-Contract. Die Vereinheitlichung dieser Seam kommt mit P6.
+Beobachtung 12.3: ein
+abgebrochener Bulk ließ **keine** Zeilen angewendet, auch keine vor der
+fehlerhaften Zeile; diese Garantie gilt pro Bulk-Aufruf - ein explizites
+`chunkSize` macht jeden Chunk zu einem eigenen Bulk. Leere `rows`-Liste:
+`rowCount 0` ohne Roundtrip. Homogene Zeilenform (Named/Positional)
+verlangt der Contract.
 
 ## Fehlerfamilie (docs/contract.md)
 

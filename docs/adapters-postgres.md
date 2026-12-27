@@ -100,15 +100,33 @@ statement error keeps the client held: the session enters aborted state
 `connectionsInUse()` reports `totalCount - idleCount` from the vendor
 pool (undefined before the pool exists).
 
-## executeMany (prepared loop until P6)
+## executeMany (multi-row VALUES + prepared loop, unified since P6)
 
-`adapter.executeMany(sql, rows, options?)` runs the rows as a prepared
-statement loop on one client: autocommit wraps the loop in
+The unified `Connection.executeMany` (P6, docs/contract.md) routes here
+through `capabilities.batchMechanism: 'multi-row-values'`; the adapter
+primitive behind it is `executeBatch`. Two mechanism paths, chosen by
+statement shape, never by caller flag:
+
+- **INSERT-shaped statements** (`INSERT ... VALUES (tuple) [RETURNING
+  ...]`, exactly one top-level VALUES clause) are rewritten to chunked
+  multi-row VALUES: one statement per at most `chunkSize` rows, further
+  shrunk to `floor(65535 / paramsPerRow)` because the Bind message
+  parameter count is int16 (roadmap section 5; a row shape exceeding 65535
+  parameters is refused up front as `batch-parameter-limit` - no pg
+  mechanism can carry it). Only placeholder tokens are renumbered
+  (`$row*params+n`, row-major, matching the concatenated values array);
+  literals and quoted identifiers inside the tuple are copied byte-exact.
+- **Everything else** (UPDATE, DELETE, INSERT..SELECT, ON CONFLICT,
+  multi-tuple VALUES, ...) runs as a prepared-statement loop on one
+  client.
+
+Both paths share the transaction frame: autocommit wraps the batch in
 BEGIN/COMMIT (abort on first error rolls the whole batch back),
-`autoCommit: false` joins the held transaction. Empty rows means no
-roundtrip. Per-row batch errors are Oracle-only
-(`perRowBatchErrors = false`); the matrix's pg `batchMechanism`
-(multi-row VALUES) is the unified P6 `executeMany` scope. Core bind
+`autoCommit: false` joins the held transaction. The loop path aborts at
+the first failing row and stamps its `rowIndex` (it knows the row);
+multi-row VALUES failures are statement-level and carry no `rowIndex`.
+Per-row error matrices stay Oracle-only (`perRowErrors` is gated as
+`unsupported-per-row-errors`). Empty rows means no roundtrip. Core bind
 strictness runs per row before any roundtrip.
 
 ## Error mapping
@@ -160,7 +178,6 @@ descriptor rides along as `vendorType` (roadmap P7 passthrough).
 - OUT/INOUT emulation (CALL result rows, roadmap 3.4) is P9 scope;
   offending binds fail honestly with `unsupported-out-param`.
 - TLS mapping and the vendorOptions sslmode guard: P8.
-- Unified `executeMany`/tx control in the core: P6.
 - `SET ROLE`, advisory locking and other session escape hatches: not
   adapter scope.
 

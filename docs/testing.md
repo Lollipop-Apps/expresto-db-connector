@@ -102,8 +102,8 @@ The v1 release gate lives in `tests/integration/shop-corpus.ts`: the
 ten DDL/DML steps of the `shop` model
 ([test-data-model.md](test-data-model.md)) with identical assertions
 per driver, executed through the connector contract only (`:name`
-binds, the adapter-level `executeMany` seam, the unified error family;
-vendor SQL only inside the dialect resource
+binds, the unified `Connection.executeMany` since P6, the unified error
+family; vendor SQL only inside the dialect resource
 [shop-dialects.json](../tests/integration/shop-dialects.json), whose
 shape a unit test guards). The lanes
 `shop.oracle.test.ts`, `shop.pg.test.ts` and `shop.mariadb.test.ts`

@@ -54,6 +54,7 @@ import type {
   TransactionPrimitives,
 } from '../types.js';
 import { assertSavepointName } from '../transaction.js';
+import { normalizeColumnCategory } from '../result-metadata.js';
 import { mapMariaDbError } from './mariadb-errors.js';
 
 /** Secret string for the MariaDB adapter (named type: keeps tooling quiet). */
@@ -726,11 +727,14 @@ export function mariadbColumnTypeName(column: MariaDbColumn): string {
  */
 export function normalizeMariaDbMetaData(columns: readonly MariaDbColumn[]): ColumnMetaData[] {
   return columns.map((column) => {
+    const dbTypeName = mariadbColumnTypeName(column);
     const normalized: ColumnMetaData = {
       name: column.name(),
-      dbTypeName: mariadbColumnTypeName(column),
+      dbTypeName,
+      category: normalizeColumnCategory('mariadb', dbTypeName),
       nullable: (column.flags & NOT_NULL_FLAG) === 0,
       vendorType: column,
+      vendorValue: column.columnType,
     };
     if (typeof column.scale === 'number') normalized.scale = column.scale;
     return normalized;

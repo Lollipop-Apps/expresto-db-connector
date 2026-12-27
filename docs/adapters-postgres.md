@@ -176,12 +176,15 @@ instead. Precision/scale come from the numeric typmod
 pg reports only name + OIDs on the wire, so the adapter normalizes
 `ColumnMetaData` from `result.fields` plus one cached
 `pg_attribute`+`pg_type` probe per source relation (`tableID`,
-`columnID`): `dbTypeName` (catalog name), `nullable`
+`columnID`): `dbTypeName` (catalog name), `category`
+(`normalizeColumnCategory('pg', dbTypeName)` - the published mapping
+table, docs/contract.md "Result metadata"), `nullable`
 (`NOT attnotnull`), precision/scale for numeric and char types. The
 cache is keyed by (relation OID, attnum), so recreated tables get new
 OIDs and never read stale entries. Expression columns fall back to a
 static OID map and report no nullability. The unfiltered vendor field
-descriptor rides along as `vendorType` (roadmap P7 passthrough).
+descriptor rides along as `vendorType`, and its raw `dataTypeID` OID
+passes through separately as `vendorValue` (roadmap P7 passthrough).
 
 ## Limits and open points
 

@@ -148,6 +148,94 @@ escape hatch is row-wise `execute`. Options: `autoCommit`
 (default `true`), `extraBinds` (same semantics as `execute`),
 `vendorOptions` (the only vendor passthrough, roadmap rule 6).
 
+## Result metadata (roadmap P7)
+
+Every result-producing statement carries `metaData: ColumnMetaData[]`
+beside `rows`. The v1 subset is `name`, `dbTypeName`, `category`,
+`nullable?`, `precision?`, `scale?`, `vendorType?`, `vendorValue?`.
+
+**`category` is the normalized, vendor-neutral type family** - one of
+`boolean`, `integer`, `numeric`, `floating`, `text`, `binary`, `date`,
+`time`, `timestamp`, `interval`, `json`, `rowid`, `unknown`. The
+adapters derive it from `dbTypeName` through `normalizeColumnCategory`
+(`src/result-metadata.ts`); a vendor type the table does not know is
+`'unknown'` - stated, never guessed, read `vendorType` there. The table
+is pinned offline on an identical dataset (the six parity families
+integer/numeric/text/date/timestamp/binary run through all three
+normalizers in `tests/unit/result-metadata.test.ts`) and live on the
+`shop` step-1 describe (`docs/test-data-model.md`).
+
+Mapping table (vendor type name -> category, lookup case-insensitive):
+
+| Category | oracle | mariadb | pg |
+|---|---|---|---|
+| `boolean` | - | - (no BOOLEAN; keep `integer`) | `bool` |
+| `integer` | `NUMBER` with declared scale in [-84, 0] | `tinyint` `smallint` `int` `mediumint` `bigint` `year` | `int2` `int4` `int8` |
+| `numeric` | `NUMBER` otherwise (unconstrained, scale > 0) | `decimal` | `numeric` |
+| `floating` | `FLOAT` `REAL` `BINARY_FLOAT` `BINARY_DOUBLE` | `float` `double` | `float4` `real` `float8` |
+| `text` | `CHAR` `NCHAR` `VARCHAR2` `NVARCHAR2` `CLOB` `NCLOB` | `char` `varchar` `tinytext` `text` `mediumtext` `longtext` `enum` `set` | `bpchar` `varchar` `text` `name` `uuid` |
+| `binary` | `BLOB` `BFILE` `RAW` `LONG RAW` | `binary` `varbinary` `tinyblob` `blob` `mediumblob` `longblob` | `bytea` |
+| `date` | `DATE` (values still carry a time component) | `date` | `date` |
+| `time` | - | `time` | `time` `timetz` |
+| `timestamp` | `TIMESTAMP` (+ `WITH [LOCAL] TIME ZONE`) | `datetime` `timestamp` | `timestamp` `timestamptz` |
+| `interval` | `INTERVAL YEAR TO MONTH` `INTERVAL DAY TO SECOND` | - | `interval` |
+| `json` | - (JSON is storage, no own dbTypeName) | `json` | `json` `jsonb` |
+| `rowid` | `ROWID` `UROWID` | - | - |
+| `unknown` | everything unmapped (`OBJECT`, ...) | everything unmapped (`bit`, `geometry`, ...) | everything unmapped (arrays, `inet`, ...) |
+
+Oracle `NUMBER` is the one category that depends on the declared scale:
+a declared scale in [-84, 0] (integer, or rounded to a power of ten) is
+`integer`; unconstrained NUMBER (reported scale -127 or nothing) and
+scale > 0 are `numeric`. Measured consequence (live, 23ai Free):
+`NUMBER GENERATED ... IDENTITY` is spelled unconstrained by Oracle
+(precision 0 / scale -127) and therefore categories `numeric` - the one
+documented divergence from the pg/MariaDB identity columns on the shop
+model; consumers who want the `integer` guarantee declare `NUMBER(p,0)`.
+Deliberate divergence: Oracle `NUMBER(1)` and
+MariaDB `tinyint` stay `integer`, only pg `bool` is `boolean` - the
+`shop` model keeps boolean-equivalents integer on purpose (one JS
+shape), see docs/test-data-model.md.
+
+**Passthrough pair.** `vendorType` is the driver's unfiltered per-column
+descriptor object (Oracle metadata entry, MariaDB column definition, pg
+`result.fields` entry). `vendorValue` is the driver's raw type value
+beside it, exactly as the wire reported it: Oracle `dbType` code,
+MariaDB `columnType` byte, pg `dataTypeID` OID - the stable
+discriminator when type NAMES differ across driver versions. Both are
+never normalized (roadmap rule 6: vendor specifics travel through
+passthrough, not through the contract surface).
+
+**`rows` is the value-side passthrough.** Each row is the driver's own
+row shape unfiltered, and the connector never rewrites values, column
+order or keys. Measured per-driver shapes: Oracle thin defaults to
+`OUT_FORMAT_ARRAY` - rows are positional arrays aligned to `metaData`
+order (per-call objects opt in via
+`vendorOptions: { outFormat: oracledb.OUT_FORMAT_OBJECT }`); pg and
+MariaDB return objects keyed by column name. Type fidelity lives in
+`metaData`; numeric fidelity in the BigInt policy below.
+
+## BigInt policy (roadmap P7)
+
+The connector NEVER converts fetched values. Each driver's native
+numeric shape is the contract, pinned per driver by live tests:
+
+| Driver | value shape beyond 2^53 | proof |
+|---|---|---|
+| pg | `int8` and `numeric` arrive as lossless **strings** | `tests/integration/pg.test.ts` "BigInt policy (live)" |
+| MariaDB | `BIGINT` arrives as **BigInt**, `DECIMAL` as string | `tests/integration/mariadb.test.ts` "BigInt policy (live)" |
+| Oracle | `NUMBER` arrives as **JS number** - beyond 2^53 it carries double precision (driver default, documented, not hidden) | `tests/integration/oracle.test.ts` "BigInt policy (live)" |
+
+Rationale for this direction: any connector-side conversion would
+invent a second type system, could not be lossless in both directions
+(a JS number cannot hold int8; silently returning BigInt would break
+plain arithmetic), and would hide driver behavior the caller must be
+able to branch on. The `category` tells you which family you hold; the
+escape hatch where the native shape is not enough is the sanctioned
+`vendorOptions` passthrough - e.g. Oracle
+`vendorOptions: { fetchTypeHandler: () => ({ type: oracledb.DB_TYPE_VARCHAR }) }`
+fetches NUMBER as lossless text per call (offline halves of all three
+pins: the adapter unit suites).
+
 ## Transactions (roadmap P5)
 
 `connection.withTransaction(work, options?)` runs `work` inside one

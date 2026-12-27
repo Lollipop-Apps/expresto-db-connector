@@ -57,6 +57,11 @@ export {
 export { CAPABILITY_MATRIX, getCapabilities } from './capabilities.js';
 export type { DriverName } from './capabilities.js';
 
+// Result metadata core (roadmap P7): normalized column category and the
+// per-driver mapping table the adapters normalize through (docs/contract.md).
+export { COLUMN_CATEGORIES, normalizeColumnCategory, TYPE_CATEGORY_MAP } from './result-metadata.js';
+export type { ColumnCategory } from './result-metadata.js';
+
 // Core implementation (roadmap 4)
 export { createConnection } from './connection.js';
 export { deriveBindType, normalizeBinds, requiresOutBinds } from './bind-normalize.js';
@@ -127,8 +132,9 @@ export { maskSql, scanPlaceholders, scanSql } from './bind-scan.js';
 export type { PlaceholderScan, SqlToken } from './bind-scan.js';
 
 // PostgreSQL adapter (roadmap P4): bind engine + prepared-statement cache
-export { createPgAdapter, PG_MAX_BIND_PARAMS, pgBatchChunkRows } from './adapters/pg.js';
+export { createPgAdapter, describeColumn, PG_MAX_BIND_PARAMS, pgBatchChunkRows } from './adapters/pg.js';
 export type {
+  ColumnCatalogEntry,
   PgAdapter,
   PgAdapterDeps,
   PgAdapterOptions,

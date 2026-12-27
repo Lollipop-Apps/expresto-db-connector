@@ -12,6 +12,7 @@
  * twice back-to-back on the same instance with identical results.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import oracledb from 'oracledb';
 import { createOracleAdapter } from '../../src/adapters/oracle';
 import type { OracleAdapter } from '../../src/adapters/oracle';
 import { createConnection } from '../../src/connection';
@@ -303,7 +304,40 @@ describe.skipIf(target === undefined)('integration: oracle (thin mode)', () => {
     // the unfiltered vendor descriptor rides along for every column (P7 passthrough)
     for (const column of meta) {
       expect(column.vendorType).toBeDefined();
+      // P7: the raw vendor type value (dbType code) passes through unfiltered
+      expect(column.vendorValue).toBeDefined();
     }
+    // P7: normalized categories from the published mapping table
+    expect(byName['N_PREC']?.category).toBe('numeric'); // NUMBER(10,2)
+    expect(byName['V_STR']?.category).toBe('text');
+    expect(byName['D_DATE']?.category).toBe('date');
+    expect(byName['TS_STAMP']?.category).toBe('timestamp');
+    expect(byName['C_LOB']?.category).toBe('text');
+  });
+
+  it('BigInt policy (live): NUMBER arrives as JS number; fetchTypeHandler opts into lossless text', async () => {
+    // Documented direction (docs/contract.md): the connector NEVER converts
+    // values - node-oracledb's native NUMBER shape is a JS number, so a
+    // NUMBER beyond 2^53 carries double precision (the probe value arrives
+    // double-rounded). The escape hatch is the sanctioned vendorOptions
+    // passthrough: a fetchTypeHandler that asks the driver to fetch NUMBER
+    // as text (lossless, per call, opt-in). Rows are the driver's own shape:
+    // thin default outFormat is ARRAY, so the value sits at column position 0.
+    const sql = 'SELECT CAST(9007199254740993 AS NUMBER(19,0)) AS N FROM DUAL';
+    const plain = await conn.execute(sql);
+    expect(plain.metaData?.[0]).toMatchObject({
+      dbTypeName: 'NUMBER', category: 'integer', precision: 19, scale: 0,
+    });
+    const plainRow = plain.rows?.[0] as unknown[];
+    expect(Array.isArray(plainRow)).toBe(true); // thin default: positional rows
+    expect(typeof plainRow[0]).toBe('number');
+
+    const lossless = await conn.execute(sql, [], {
+      vendorOptions: { fetchTypeHandler: () => ({ type: oracledb.DB_TYPE_VARCHAR }) },
+    });
+    const fetched = (lossless.rows?.[0] as unknown[])[0];
+    expect(typeof fetched).toBe('string');
+    expect(String(fetched)).toBe('9007199254740993');
   });
 
   it('leaves the pool drained after the whole contract ran', async () => {

@@ -47,6 +47,7 @@ import { chunkRows } from '../batch.js';
 import { scanSql } from '../bind-scan.js';
 import { ConnectorContractError, ConnectorError, withRowIndex } from '../errors.js';
 import { assertSavepointName } from '../transaction.js';
+import { normalizeColumnCategory } from '../result-metadata.js';
 import { translatePgSql, buildPgValues } from './pg-bind.js';
 import { mapPgError } from './pg-errors.js';
 import type { SqlToken } from '../bind-scan.js';
@@ -253,7 +254,7 @@ const PG_ISOLATION_SQL: Readonly<Record<TransactionIsolationLevel, string>> = {
 };
 
 /** Catalog facts per (relation, column), cached adapter-side. */
-interface ColumnCatalogEntry {
+export interface ColumnCatalogEntry {
   notNull: boolean;
   typName: string;
   typMod: number;
@@ -967,11 +968,17 @@ function numericPrecisionScale(typMod: number): { precision?: number; scale?: nu
   return { precision: (modifier >> 16) & 0xffff, scale: modifier & 0xffff };
 }
 
-function describeColumn(field: PgField, entry: ColumnCatalogEntry | undefined): ColumnMetaData {
+export function describeColumn(
+  field: PgField,
+  entry: ColumnCatalogEntry | undefined,
+): ColumnMetaData {
+  const dbTypeName = entry?.typName ?? PG_TYPE_NAMES[field.dataTypeID] ?? 'UNKNOWN';
   const column: ColumnMetaData = {
     name: field.name,
-    dbTypeName: entry?.typName ?? PG_TYPE_NAMES[field.dataTypeID] ?? 'UNKNOWN',
+    dbTypeName,
+    category: normalizeColumnCategory('pg', dbTypeName),
     vendorType: field,
+    vendorValue: field.dataTypeID,
   };
   if (entry !== undefined) column.nullable = !entry.notNull;
   const typMod = entry?.typMod ?? field.dataTypeModifier ?? -1;

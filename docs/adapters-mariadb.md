@@ -163,6 +163,9 @@ geprüft):
   liefert), sonst die protokolltyp-abgeleitete MariaDB-Name-Tabelle;
   die TEXT/BLOB-Familie wird am Binary-Collation-Flag getrennt
   (`text` vs. `blob`), Unbekanntes bleibt `UNKNOWN` - geraten wird nie,
+- `category`: `normalizeColumnCategory('mariadb', dbTypeName)` - die
+  veröffentlichte Mapping-Tabelle (docs/contract.md, Abschnitt
+  `Result metadata`),
 - `nullable`: NOT-NULL-Bit (1) der Wire-Flags,
 - `scale`: exakt vom Wire-Wert,
 - `precision`: bewusst **nicht** gemappt. Die Column-Definition trägt
@@ -172,6 +175,7 @@ geprüft):
   `vendorType`.
 - `vendorType`: das unbearbeitete Spaltenpaket des Treibers
   (ungefiltert, roadmap P7).
+- `vendorValue`: `columnType` - der rohe Wire-Typwert, ungefiltert.
 
 Zeilen liefert der Treiber als Objekte (Spaltennamen-Schlüssel),
 DECIMAL als String (kein Präzisionsverlust), BIGINT/COUNT als BigInt,

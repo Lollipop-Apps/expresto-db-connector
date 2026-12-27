@@ -194,9 +194,16 @@ and CLOB in the integration suite):
 |---|---|
 | `name` | `metaData[].name` |
 | `dbTypeName` | `metaData[].dbTypeName` (fallback `UNKNOWN`) |
+| `category` | `normalizeColumnCategory('oracle', dbTypeName, scale)` - the published mapping table incl. the NUMBER scale rule (docs/contract.md "Result metadata") |
 | `nullable` | `metaData[].nullable` |
 | `precision`, `scale` | as reported (bare NUMBER reports `0`/`-127` - Oracle's "unconstrained" spelling, passed through) |
-| `vendorType` | the **unfiltered vendor descriptor** (`dbType`, `fetchType`, `byteSize`, ...) - the P7 `vendorValue` passthrough |
+| `vendorType` | the **unfiltered vendor descriptor** (`dbType`, `fetchType`, `byteSize`, ...) |
+| `vendorValue` | `metaData[].dbType` - the raw vendor type code, unfiltered (omitted when the driver reports none) |
+
+Rows arrive in the driver's own shape: thin default `outFormat` is
+`OUT_FORMAT_ARRAY`, so `result.rows` are positional arrays aligned to
+`metaData` order (docs/contract.md "Result metadata"); per-call objects
+opt in via `vendorOptions: { outFormat: oracledb.OUT_FORMAT_OBJECT }`.
 
 ## Limits and open points
 

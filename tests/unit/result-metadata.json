@@ -1,0 +1,80 @@
+{
+  "parity": [
+    { "family": "integer", "category": "integer" },
+    { "family": "numeric", "category": "numeric" },
+    { "family": "text", "category": "text" },
+    { "family": "date", "category": "date" },
+    { "family": "timestamp", "category": "timestamp" },
+    { "family": "binary", "category": "binary" }
+  ],
+  "oracle": {
+    "parity": [
+      { "name": "C_INT", "dbTypeName": "NUMBER", "precision": 19, "scale": 0, "dbType": 1, "nullable": false },
+      { "name": "C_DEC", "dbTypeName": "NUMBER", "precision": 12, "scale": 2, "dbType": 1, "nullable": true },
+      { "name": "C_TXT", "dbTypeName": "VARCHAR2", "byteSize": 200, "dbType": 2, "nullable": true },
+      { "name": "C_DATE", "dbTypeName": "DATE", "dbType": 3, "nullable": true },
+      { "name": "C_TS", "dbTypeName": "TIMESTAMP", "dbType": 4, "nullable": true },
+      { "name": "C_BIN", "dbTypeName": "BLOB", "dbType": 5, "nullable": true }
+    ],
+    "extra": [
+      { "entry": { "name": "C_NUM_FREE", "dbTypeName": "NUMBER" }, "category": "numeric" },
+      { "entry": { "name": "C_NUM_ZERO", "dbTypeName": "NUMBER", "precision": 1, "scale": 0 }, "category": "integer" },
+      { "entry": { "name": "C_NUM_NEG", "dbTypeName": "NUMBER", "precision": 10, "scale": -2 }, "category": "integer" },
+      { "entry": { "name": "C_NUM_EDGE", "dbTypeName": "NUMBER", "precision": 2, "scale": -84 }, "category": "integer" },
+      { "entry": { "name": "C_NUM_MARK", "dbTypeName": "NUMBER", "precision": -1, "scale": -127 }, "category": "numeric" },
+      { "entry": { "name": "C_BF", "dbTypeName": "BINARY_FLOAT" }, "category": "floating" },
+      { "entry": { "name": "C_BD", "dbTypeName": "BINARY_DOUBLE" }, "category": "floating" },
+      { "entry": { "name": "C_CLOB", "dbTypeName": "CLOB" }, "category": "text" },
+      { "entry": { "name": "C_TSTZ", "dbTypeName": "TIMESTAMP WITH TIME ZONE" }, "category": "timestamp" },
+      { "entry": { "name": "C_IVY", "dbTypeName": "INTERVAL YEAR TO MONTH" }, "category": "interval" },
+      { "entry": { "name": "C_RID", "dbTypeName": "ROWID" }, "category": "rowid" },
+      { "entry": { "name": "C_RAW", "dbTypeName": "RAW" }, "category": "binary" },
+      { "entry": { "name": "ODD" }, "dbTypeName": "UNKNOWN", "category": "unknown" }
+    ]
+  },
+  "mariadb": {
+    "parity": [
+      { "name": "c_int", "columnType": 8, "columnLength": 20, "flags": 0, "scale": 0 },
+      { "name": "c_dec", "columnType": 246, "columnLength": 12, "flags": 0, "scale": 2 },
+      { "name": "c_txt", "columnType": 253, "columnLength": 200, "flags": 0, "scale": 0, "collation": { "name": "UTF8MB4_GENERAL_CI" } },
+      { "name": "c_date", "columnType": 10, "columnLength": 10, "flags": 0, "scale": 0 },
+      { "name": "c_ts", "columnType": 7, "columnLength": 19, "flags": 0, "scale": 0 },
+      { "name": "c_bin", "columnType": 252, "columnLength": 65535, "flags": 0, "scale": 0, "collation": { "name": "BINARY" } }
+    ],
+    "extra": [
+      { "column": { "name": "c_tiny", "columnType": 1, "columnLength": 4, "flags": 1, "scale": 0 }, "dbTypeName": "tinyint", "nullable": false, "category": "integer" },
+      { "column": { "name": "c_dbl", "columnType": 5, "columnLength": 22, "flags": 0, "scale": 0 }, "dbTypeName": "double", "category": "floating" },
+      { "column": { "name": "c_lt", "columnType": 251, "columnLength": 4294967295, "flags": 0, "scale": 0 }, "dbTypeName": "longtext", "category": "text" },
+      { "column": { "name": "c_lb", "columnType": 251, "columnLength": 4294967295, "flags": 0, "scale": 0, "collation": { "isBinary": true } }, "dbTypeName": "longblob", "category": "binary" },
+      { "column": { "name": "c_json", "columnType": 245, "columnLength": 4294967295, "flags": 0, "scale": 0 }, "dbTypeName": "json", "category": "json" },
+      { "column": { "name": "c_time", "columnType": 11, "columnLength": 10, "flags": 0, "scale": 0 }, "dbTypeName": "time", "category": "time" },
+      { "column": { "name": "c_dt", "columnType": 12, "columnLength": 19, "flags": 0, "scale": 0 }, "dbTypeName": "datetime", "category": "timestamp" },
+      { "column": { "name": "c_year", "columnType": 13, "columnLength": 4, "flags": 0, "scale": 0 }, "dbTypeName": "year", "category": "integer" },
+      { "column": { "name": "c_bit", "columnType": 16, "columnLength": 8, "flags": 0, "scale": 0 }, "dbTypeName": "bit", "category": "unknown" },
+      { "column": { "name": "c_ext", "columnType": 253, "columnLength": 64, "flags": 0, "scale": 0, "dataTypeName": "varchar" }, "dbTypeName": "varchar", "category": "text" },
+      { "column": { "name": "c_weird", "columnType": 9999, "columnLength": 0, "flags": 0, "scale": 0 }, "dbTypeName": "UNKNOWN", "category": "unknown" }
+    ]
+  },
+  "pg": {
+    "parity": [
+      { "field": { "name": "c_int", "tableID": 16384, "columnID": 1, "dataTypeID": 20 }, "entry": { "notNull": false, "typName": "int8", "typMod": -1 }, "category": "integer" },
+      { "field": { "name": "c_dec", "tableID": 16384, "columnID": 2, "dataTypeID": 1700 }, "entry": { "notNull": false, "typName": "numeric", "typMod": 786438 }, "category": "numeric" },
+      { "field": { "name": "c_txt", "tableID": 16384, "columnID": 3, "dataTypeID": 1043 }, "entry": { "notNull": true, "typName": "varchar", "typMod": 204 }, "category": "text" },
+      { "field": { "name": "c_date", "tableID": 16384, "columnID": 4, "dataTypeID": 1082 }, "entry": { "notNull": false, "typName": "date", "typMod": -1 }, "category": "date" },
+      { "field": { "name": "c_ts", "tableID": 16384, "columnID": 5, "dataTypeID": 1114 }, "entry": { "notNull": false, "typName": "timestamp", "typMod": -1 }, "category": "timestamp" },
+      { "field": { "name": "c_bin", "tableID": 16384, "columnID": 6, "dataTypeID": 17 }, "entry": { "notNull": false, "typName": "bytea", "typMod": -1 }, "category": "binary" }
+    ],
+    "extra": [
+      { "field": { "name": "c_bool", "tableID": -1, "columnID": -1, "dataTypeID": 16 }, "entry": null, "dbTypeName": "bool", "category": "boolean" },
+      { "field": { "name": "c_f8", "tableID": -1, "columnID": -1, "dataTypeID": 701 }, "entry": null, "dbTypeName": "float8", "category": "floating" },
+      { "field": { "name": "c_tstz", "tableID": 16384, "columnID": 7, "dataTypeID": 1184 }, "entry": { "notNull": true, "typName": "timestamptz", "typMod": -1 }, "category": "timestamp" },
+      { "field": { "name": "c_jsonb", "tableID": 16384, "columnID": 8, "dataTypeID": 3802 }, "entry": { "notNull": false, "typName": "jsonb", "typMod": -1 }, "category": "json" },
+      { "field": { "name": "c_ivl", "tableID": 16384, "columnID": 9, "dataTypeID": 1186 }, "entry": { "notNull": false, "typName": "interval", "typMod": -1 }, "category": "interval" },
+      { "field": { "name": "c_time", "tableID": 16384, "columnID": 10, "dataTypeID": 1083 }, "entry": { "notNull": false, "typName": "time", "typMod": -1 }, "category": "time" },
+      { "field": { "name": "c_text", "tableID": 16384, "columnID": 11, "dataTypeID": 25 }, "entry": { "notNull": false, "typName": "text", "typMod": -1 }, "category": "text" },
+      { "field": { "name": "c_uuid", "tableID": 16384, "columnID": 12, "dataTypeID": 2950 }, "entry": { "notNull": false, "typName": "uuid", "typMod": -1 }, "category": "text" },
+      { "field": { "name": "c_count", "tableID": -1, "columnID": -1, "dataTypeID": 20 }, "entry": null, "dbTypeName": "int8", "category": "integer" },
+      { "field": { "name": "c_weird", "tableID": -1, "columnID": -1, "dataTypeID": 9999 }, "entry": null, "dbTypeName": "UNKNOWN", "category": "unknown" }
+    ]
+  }
+}

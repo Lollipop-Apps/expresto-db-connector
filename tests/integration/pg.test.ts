@@ -192,6 +192,24 @@ describe.skipIf(target === undefined)('integration: pg', () => {
     expect(String(row.amount)).toBe('10.25');
   });
 
+  it('BigInt policy (live): int8 and numeric arrive as driver strings, untouched', async () => {
+    // Documented direction (docs/contract.md): the connector NEVER converts
+    // values - the pg driver's native shape for int8/numeric is a lossless
+    // string, and it passes through byte-exact even beyond 2^53.
+    const result = await adapter.execute({
+      sql: 'SELECT 9223372036854775807::int8 AS big, 123456789012345678901234567890.12345::numeric AS exact',
+      bindMode: 'none',
+      binds: [],
+      autoCommit: true,
+    });
+    const row = result.rows?.[0] as { big: unknown; exact: unknown };
+    expect(row.big).toBe('9223372036854775807');
+    expect(row.exact).toBe('123456789012345678901234567890.12345');
+    const [big, exact] = result.metaData ?? [];
+    expect(big).toMatchObject({ category: 'integer', vendorValue: 20 });
+    expect(exact).toMatchObject({ category: 'numeric', vendorValue: 1700 });
+  });
+
   it('maps the live error family with preserved vendorCode (23505/23514/23503/42601)', async () => {
     const dup = await captureError(() =>
       adapter.execute({

@@ -136,7 +136,7 @@ describe('result normalization', () => {
     adapter.behavior = {
       rows: [[1, 'a']],
       rowCount: 1,
-      metaData: [{ name: 'ID', dbTypeName: 'NUMBER' }],
+      metaData: [{ name: 'ID', dbTypeName: 'NUMBER', category: 'integer' }],
     };
     const conn = createConnection(adapter);
     const res = await conn.execute(`SELECT id, name FROM t WHERE id = :id`, { id: 1 });

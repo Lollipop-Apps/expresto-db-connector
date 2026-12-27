@@ -150,8 +150,30 @@ describe.skipIf(target === undefined)('integration: mariadb', () => {
     // the unfiltered vendor descriptor survives on every column
     for (const column of result.metaData ?? []) {
       expect(typeof column.vendorType).toBe('object');
+      // P7: the raw vendor type value (columnType wire byte) passes through
+      expect(column.vendorValue).toBeDefined();
     }
+    // P7: normalized categories from the published mapping table
+    expect(i?.category).toBe('integer');
+    expect(amount?.category).toBe('numeric');
+    expect(label?.category).toBe('text');
+    expect(ts?.category).toBe('timestamp');
+    expect(txt?.category).toBe('text');
     await dropTolerant('DROP TABLE dbconn_p3_meta');
+  });
+
+  it('BigInt policy (live): BIGINT arrives as driver BigInt, DECIMAL as string, untouched', async () => {
+    // Documented direction (docs/contract.md): the connector NEVER converts
+    // values - the mariadb driver's native shapes are BigInt for BIGINT and
+    // string for DECIMAL; both pass through beyond 2^53 without loss.
+    const result = await conn.execute('SELECT 9223372036854775807 AS big, 123456789012345678901234567890.12345 AS exact');
+    const row = result.rows?.[0] as { big: unknown; exact: unknown };
+    expect(row.big).toBe(9223372036854775807n);
+    expect(typeof row.big).toBe('bigint');
+    expect(String(row.exact)).toBe('123456789012345678901234567890.12345');
+    const [big, exact] = result.metaData ?? [];
+    expect(big).toMatchObject({ category: 'integer', vendorValue: 8 });
+    expect(exact?.category).toBe('numeric');
   });
 
   it('TLS mode from the target is effective on the wire (criterion 6)', async () => {

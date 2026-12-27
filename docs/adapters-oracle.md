@@ -138,21 +138,26 @@ iteration) on `cause`.
 
 ## executeMany (array DML)
 
-Adapter-level entry point until the unified `Connection.executeMany`
-lands in P6 (capabilities: `batchMechanism: 'native-batch'`,
-`perRowBatchErrors: true`):
+The unified `Connection.executeMany` (P6, docs/contract.md) routes here
+through `capabilities.batchMechanism: 'native-batch'` and
+`perRowBatchErrors: true`; the adapter primitive behind it is
+`executeBatch`. Per-row mode is the contract option `perRowErrors`:
 
 ```ts
-const result = await adapter.executeMany(
+const result = await conn.executeMany(
   'INSERT INTO t (id, name) VALUES (:id, :name)',
   [{ id: 1, name: 'one' }, { id: 2, name: 'two' }],
-  { batchErrors: true },
+  { perRowErrors: true },
 );
 // result.rowCount = rowsAffected; result.batchErrors = ConnectorError[]
+//   each carrying the 0-based rowIndex into `rows` (global across chunks)
 ```
 
 - Rows must be homogeneous; the first row defines the bind slots.
 - Empty row array: no roundtrip, `rowCount: 0`.
+- `chunkSize` splits the rows into several vendor `executeMany` calls on
+  ONE session; OUT batch values are transposed per chunk into the same
+  keyed arrays, row indexes stay global.
 - Plain derived IN rows send no `bindDefs` (the vendor infers from the
   data - live-verified). Declared types, OUT/INOUT binds or size hints
   build full vendor `bindDefs`; for STRING IN binds the connector
@@ -161,6 +166,12 @@ const result = await adapter.executeMany(
   `NJS-057`, live-verified). An OUT/INOUT slot whose values are all
   `null` cannot infer a type and fails fast with a TypeError instead of
   a cryptic vendor error.
+- **`dmlRowCounts` on request (live-verified):** oracledb thin fills
+  per-row counts only when the call asks with `dmlRowCounts: true`
+  (off by default for performance). The contract keeps `dmlRowCounts`
+  optional, so its absence is not a defect; a caller opts in through
+  `vendorOptions: { dmlRowCounts: true }` (the live suite does exactly
+  that, which also proves the batch-path passthrough).
 - **batchErrors quirk (live-verified, driver JSDoc confirms):** a
   `batchErrors: true` run starts a transaction but the **vendor never
   commits it, even with `autoCommit: true`** - the application must
@@ -169,9 +180,9 @@ const result = await adapter.executeMany(
   the session (JDBC autocommit parity: valid rows persist, failures are
   reported per row); with `autoCommit: false` the session stays held
   for `commit()`/`rollback()`.
-- Batch-row normalization warnings are not wired to the event seam
-  until P6's unified `executeMany` (they are computed but currently
-  dropped; documented limitation).
+- Batch-row normalization warnings arrive on the event seam since P6,
+  deduplicated per call (identical notices across homogeneous rows are
+  emitted once).
 
 ## Metadata normalization
 

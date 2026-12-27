@@ -35,19 +35,18 @@
  * (`getCapabilities('mariadb')`); this adapter promises nothing beyond it.
  */
 import mariadb from 'mariadb';
-import { normalizeBinds } from '../bind-normalize.js';
-import { scanPlaceholders, scanSql } from '../bind-scan.js';
+import { chunkRows } from '../batch.js';
+import { scanSql } from '../bind-scan.js';
 import { getCapabilities } from '../capabilities.js';
 import { ConnectorContractError, ConnectorError } from '../errors.js';
-import type { PlaceholderScan } from '../bind-scan.js';
 import type { DriverName } from '../capabilities.js';
 import type {
+  AdapterBatchRequest,
+  AdapterBatchResult,
   AdapterExecuteRequest,
-  Bindings,
   Capabilities,
   ColumnMetaData,
   DriverAdapter,
-  ExtraBindsPolicy,
   NormalizedBind,
   ResultSet,
   TlsConfig,
@@ -157,36 +156,19 @@ export interface MariaDbDriverPool {
   end(): PromiseLike<unknown>;
 }
 
-/** Per-`executeMany` options (P3 adapter-level; P6 unifies it in the core). */
-export interface MariaDbExecuteManyOptions {
-  /** Unified default `true` (JDBC autocommit parity). */
-  autoCommit?: boolean;
-  /** Strictness escape hatch for surplus bind values; default `error`. */
-  extraBinds?: ExtraBindsPolicy;
-  /** Passed through to the vendor `batch()` call unfiltered. */
-  vendorOptions?: Record<string, unknown>;
-}
-
-/** Batch result; `dmlRowCounts` holds the per-statement affected counts the vendor reports. */
-export interface MariaDbExecuteManyResult extends ResultSet {
-  dmlRowCounts?: number[];
-}
-
 /** The MariaDB adapter: DriverAdapter plus the P3 pool/transaction primitives. */
 export interface MariaDbAdapter extends DriverAdapter {
   /**
    * Array DML on the vendor-native `batch()` (capabilities
-   * `batchMechanism: 'native-batch'`, roadmap P6 mechanism): COM_STMT_BULK_
+   * `batchMechanism: 'native-batch'`): the P6 batch primitive behind the
+   * unified `Connection.executeMany` (docs/contract.md). COM_STMT_BULK_
    * EXECUTE aborts at the first failing row WITHOUT per-row error detail
    * (capabilities `batchAbortOnFirstError: true`); the mapped error is
    * thrown. Live-verified on 12.3: an aborted bulk left no rows applied,
-   * not even the ones before the failing row.
+   * not even the ones before the failing row (that guarantee holds per
+   * bulk call; an explicit chunkSize makes each chunk its own bulk call).
    */
-  executeMany(
-    sql: string,
-    rows: readonly Bindings[],
-    options?: MariaDbExecuteManyOptions,
-  ): Promise<MariaDbExecuteManyResult>;
+  executeBatch(request: AdapterBatchRequest): Promise<AdapterBatchResult>;
   /** Commit the held `autoCommit: false` transaction and release its session. */
   commit(): Promise<void>;
   /** Roll back the held `autoCommit: false` transaction and release its session. */
@@ -369,57 +351,55 @@ class MariaDbAdapterImpl implements MariaDbAdapter {
     return normalizeResult(raw);
   }
 
-  async executeMany(
-    sql: string,
-    rows: readonly Bindings[],
-    options: MariaDbExecuteManyOptions = {},
-  ): Promise<MariaDbExecuteManyResult> {
-    if (!Array.isArray(rows)) {
-      throw new TypeError('[db-connector] mariadb executeMany: rows must be an array of bind sets');
-    }
-    if (rows.length === 0) {
-      return { rowCount: 0 }; // no roundtrip for an empty batch (JDBC parity)
-    }
-    const autoCommit = options.autoCommit ?? true;
-    const policy = options.extraBinds ?? 'error';
-    const scan: PlaceholderScan = scanPlaceholders(sql);
-    const normalizedRows = rows.map((row) => normalizeBinds(scan, row, policy));
-    for (const row of normalizedRows) assertNoOutBinds(row.binds);
-    // the vendor batch rewrites once for all rows; every row must share
-    // the statement's bind mode (homogeneity is a batch requirement)
-    const boundSql =
-      normalizedRows[0]?.mode === 'positional' ? rewritePositionalPlaceholders(sql) : sql;
-    const values = normalizedRows.map((row) => toVendorValues(row.binds));
-    const command: MariaDbBatchCommand = {
-      ...(options.vendorOptions ?? {}),
-      sql: boundSql,
-      values,
-    };
+  /**
+   * P6 batch primitive (mechanism `native-batch`): one vendor `batch()`
+   * call per chunk of at most `chunkSize` rows (core chunking via
+   * `chunkRows`); the bind rewrite runs once for the statement. The
+   * vendor reports one OkPacket per row, so `dmlRowCounts` is complete;
+   * a failing bulk aborts at the first failing row without per-row
+   * detail (capabilities `batchAbortOnFirstError`) - the mapped error
+   * is thrown and carries no `rowIndex` because the vendor never tells
+   * the connector which row failed (honesty over the matrix).
+   */
+  async executeBatch(request: AdapterBatchRequest): Promise<AdapterBatchResult> {
+    const { sql, bindMode, rows, autoCommit } = request;
+    for (const row of rows) assertNoOutBinds(row);
+    // the vendor batch rewrites once for all rows; every row shares the
+    // statement's bind mode (the core normalized them all against it)
+    const boundSql = bindMode === 'positional' ? rewritePositionalPlaceholders(sql) : sql;
+    const chunks = chunkRows(rows, request.chunkSize);
 
     const held = !autoCommit;
     const conn = held ? await this.acquireTransaction() : await this.acquire();
-    let raw: MariaDbDriverResult | readonly MariaDbDriverResult[];
+    const dmlRowCounts: number[] = [];
+    let rowCount = 0;
     try {
-      raw = await conn.batch(command);
+      for (const chunk of chunks) {
+        const command: MariaDbBatchCommand = {
+          ...(request.vendorOptions ?? {}),
+          sql: boundSql,
+          values: chunk.map((row) => toVendorValues(row)),
+        };
+        const raw: MariaDbDriverResult | readonly MariaDbDriverResult[] = await conn.batch(command);
+        // batch() reports one OkPacket per statement row
+        const list: readonly MariaDbDriverResult[] = Array.isArray(raw)
+          ? (raw as readonly MariaDbDriverResult[])
+          : [raw as MariaDbDriverResult];
+        for (const entry of list) {
+          const affected =
+            typeof (entry as { affectedRows?: unknown }).affectedRows === 'number'
+              ? ((entry as { affectedRows: number }).affectedRows as number)
+              : 0;
+          dmlRowCounts.push(affected);
+          rowCount += affected;
+        }
+      }
     } catch (error) {
       if (!held) this.releaseQuietly(conn);
       throw mapMariaDbError(error);
     }
     if (!held) this.releaseQuietly(conn);
-
-    // batch() reports one OkPacket per statement row
-    const list: readonly MariaDbDriverResult[] = Array.isArray(raw)
-      ? (raw as readonly MariaDbDriverResult[])
-      : [raw as MariaDbDriverResult];
-    const dmlRowCounts = list.map((entry) =>
-      typeof (entry as { affectedRows?: unknown }).affectedRows === 'number'
-        ? ((entry as { affectedRows: number }).affectedRows as number)
-        : 0,
-    );
-    return {
-      rowCount: dmlRowCounts.reduce((sum, n) => sum + n, 0),
-      dmlRowCounts,
-    };
+    return { rowCount, dmlRowCounts };
   }
 
   async commit(): Promise<void> {

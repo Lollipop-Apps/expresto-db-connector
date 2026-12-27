@@ -17,6 +17,11 @@ export interface BeforeExecuteEvent {
   bindCount: number;
   /** True when the execution carries OUT/INOUT binds. */
   hasOutBinds: boolean;
+  /**
+   * Row count of an `executeMany` batch (roadmap P6; `bindCount` counts
+   * the binds of ONE row there). Undefined for single executions.
+   */
+  rowCount?: number;
 }
 
 /** Fired after a successful adapter roundtrip. */

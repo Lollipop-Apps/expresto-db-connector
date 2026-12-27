@@ -287,11 +287,16 @@ drivers, run twice per instance.
   templates), isolation levels behind capabilities checks (Oracle has no
   READ UNCOMMITTED), pg aborted-state handling (40001 retry hook for
   SERIALIZABLE), guaranteed release in `finally`.
-- **P6 - executeMany**: unified `executeMany(sql, binds[])`; Oracle ->
-  native `executeMany` (per-row errors possible), MariaDB -> `batch()` /
-  `fullResult`, pg -> chunked multi-row VALUES + prepared loop fallback;
-  mechanism named via capabilities, `chunkSize` configurable, silent
-  row-by-row fallback forbidden (explicit option only).
+- **P6 - executeMany** ✅ (delivered on the P6 card): unified
+  `executeMany(sql, rows, options?)` on the Connection; Oracle ->
+  native `executeMany` (per-row errors via `perRowErrors`), MariaDB ->
+  `batch()` (chunked), pg -> chunked multi-row VALUES + prepared loop
+  fallback (any placeholder outside the VALUES tuple, e.g. a RETURNING
+  body, reroutes to the loop - review N2; RETURNING rows merge into the
+  batch result); mechanism routed via capabilities only, `chunkSize`
+  configurable (pg shrinks to the int16 Bind limit), silent row-by-row
+  fallback forbidden (explicit `rowByRow` option only); row failures are
+  `ConnectorError`s with `rowIndex`.
 - **T1 - Data-model integration suite**: implement the DDL/DML corpus of
   `docs/test-data-model.md` (model `shop`) as the shared suite; green on
   every adapter as it lands (Oracle first). This suite is the v1 release

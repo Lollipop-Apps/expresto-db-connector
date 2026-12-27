@@ -27,6 +27,11 @@ export interface ConnectorErrorOptions {
   sqlState?: string;
   vendorCode?: string;
   cause?: unknown;
+  /**
+   * 0-based row index within a batch (roadmap P6): set on row failures of
+   * `executeMany` so consumers can locate the row without vendor detail.
+   */
+  rowIndex?: number;
 }
 
 /** Base of the connector error family. Nothing else may cross the boundary. */
@@ -34,6 +39,8 @@ export class ConnectorError extends Error {
   readonly code: string;
   readonly sqlState?: string;
   readonly vendorCode?: string;
+  /** Batch row this error belongs to (roadmap P6); undefined for single executes. */
+  readonly rowIndex?: number;
 
   constructor(code: string, message: string, options?: ConnectorErrorOptions) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
@@ -41,6 +48,7 @@ export class ConnectorError extends Error {
     this.code = code;
     this.sqlState = options?.sqlState;
     this.vendorCode = options?.vendorCode;
+    this.rowIndex = options?.rowIndex;
   }
 }
 
@@ -76,6 +84,24 @@ export class ConnectorContractError extends ConnectorError implements ConnectorC
 /** Type guard for the whole family (contract errors included). */
 export function isConnectorError(error: unknown): error is ConnectorError {
   return error instanceof ConnectorError;
+}
+
+/**
+ * Stamp the 0-based batch row onto an error without changing its class
+ * (roadmap P6): an already-stamped error passes through untouched, so the
+ * adapter that knows the row keeps priority over any later stamper. The
+ * field is contract metadata, not a vendor field, hence stamped rather
+ * than copied; `rowIndex` stays readonly for consumers.
+ */
+export function withRowIndex<T extends ConnectorError>(error: T, rowIndex: number): T {
+  if (error.rowIndex === undefined) {
+    Object.defineProperty(error, 'rowIndex', {
+      value: rowIndex,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  return error;
 }
 
 interface VendorErrorShape {

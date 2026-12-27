@@ -22,9 +22,9 @@ code in P12.
 | `outBindsEmulated` | OUT semantics are emulated (declared-type, no REF CURSOR), not vendor-native (roadmap 2.1) |
 | `packages` | PL/SQL packages as a concept (Oracle only; pg/MariaDB know schemas only, roadmap 2.2) |
 | `packageIntrospection` | package introspection through the connector API (Oracle vendor concept; the connector surface is v2, roadmap P9) |
-| `perRowBatchErrors` | per-row error matrix like Oracle `batchErrors` (Oracle only, roadmap 2.3) |
-| `batchAbortOnFirstError` | batch aborts at the first failing row (MariaDB `batch()`, pg loop) |
-| `batchMechanism` | the mechanism this vendor maps to (P6) |
+| `perRowBatchErrors` | per-row error matrix like Oracle `batchErrors` (Oracle only, roadmap 2.3); gates the unified `executeMany` option `perRowErrors` - requesting it elsewhere is refused as `unsupported-per-row-errors` before the roundtrip (P6) |
+| `batchAbortOnFirstError` | batch aborts at the first failing row (MariaDB `batch()`, pg loop); the thrown error carries no `rowIndex` where the vendor names no failing row (pg's prepared-loop path knows the row and stamps it) |
+| `batchMechanism` | the mechanism the unified `Connection.executeMany` uses on this vendor (P6): `native-batch` = vendor array DML, `multi-row-values` = chunked multi-row INSERT (chunked under the int16 Bind limit of 65535 parameters, prepared-statement loop for statements the shape cannot express); the core routes exclusively through this value, never a driver name |
 | `connectionTagging` | connection tagging (Oracle thick mode only; all v1 defaults are thin, hence false) |
 | `namedBinds` | driver understands `:name` itself (pg: false, the core translator applies, roadmap 3.3) |
 | `savepoints` | named savepoints inside an open transaction (P5; all three v1 drivers: true, Oracle's `RELEASE` is the documented no-op - docs/transactions.md) |
@@ -50,6 +50,13 @@ The oracle `packageIntrospection` cell is false because the matrix
 tracks the connector API: Oracle can introspect packages vendor-natively
 (e.g. via its data dictionary), while the connector's own introspection
 surface is explicitly v2 (roadmap P9).
+
+Since P6 the batch cells are load-bearing routing data, not comments:
+`executeMany` asks `batchMechanism` for the mechanism, `perRowBatchErrors`
+for whether `perRowErrors` may be offered at all, and the adapter's batch
+primitive for the execution itself - a missing primitive refuses as
+`batch-unsupported` instead of degrading to row-by-row (docs/contract.md
+"executeMany").
 
 The `isolationLevels` cells are live-read on the test instances (P5):
 pg speaks all four levels (`SHOW transaction_isolation` read-back; it

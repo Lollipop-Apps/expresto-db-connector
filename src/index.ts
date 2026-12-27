@@ -61,6 +61,10 @@ export type { DriverName } from './capabilities.js';
 export { createConnection } from './connection.js';
 export { deriveBindType, normalizeBinds, requiresOutBinds } from './bind-normalize.js';
 export type { NormalizationWarning, NormalizedBinds } from './bind-normalize.js';
+// Unified executeMany kernel (roadmap P6): the entry `Connection.executeMany`
+// runs; custom adapters may reuse the chunking helper for their batch primitive.
+export { chunkRows, runExecuteMany } from './batch.js';
+export type { ConnectionEmit, CoreExecute } from './batch.js';
 
 // Oracle adapter (roadmap P2, reference implementation of the contract)
 export {
@@ -77,8 +81,6 @@ export type {
   OracleDriverMode,
   OracleDriverPool,
   OracleDriverResult,
-  OracleExecuteManyOptions,
-  OracleExecuteManyResult,
   OracleMetaDataEntry,
   OraclePoolOptions,
   OracleSecret,
@@ -111,8 +113,6 @@ export type {
   MariaDbDriverConnection,
   MariaDbDriverPool,
   MariaDbDriverResult,
-  MariaDbExecuteManyOptions,
-  MariaDbExecuteManyResult,
   MariaDbPoolOptions,
   MariaDbSecret,
 } from './adapters/mariadb.js';
@@ -127,7 +127,7 @@ export { maskSql, scanPlaceholders, scanSql } from './bind-scan.js';
 export type { PlaceholderScan, SqlToken } from './bind-scan.js';
 
 // PostgreSQL adapter (roadmap P4): bind engine + prepared-statement cache
-export { createPgAdapter } from './adapters/pg.js';
+export { createPgAdapter, PG_MAX_BIND_PARAMS, pgBatchChunkRows } from './adapters/pg.js';
 export type {
   PgAdapter,
   PgAdapterDeps,
@@ -136,7 +136,6 @@ export type {
   PgDriverFactory,
   PgDriverPool,
   PgDriverResult,
-  PgExecuteManyOptions,
   PgField,
   PgPoolOptions,
   PgQueryConfig,

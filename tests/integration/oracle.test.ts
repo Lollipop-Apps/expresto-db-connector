@@ -164,33 +164,41 @@ describe.skipIf(target === undefined)('integration: oracle (thin mode)', () => {
     expect(result.outBinds).toEqual({ '2': 'ChrisJones', '3': 101 });
   });
 
-  it('executes array DML via executeMany (native batch)', async () => {
-    const result = await adapter.executeMany(
+  it('executes array DML via the unified executeMany (native batch)', async () => {
+    // Vendor fact (oracledb 26 thin, live): executeMany reports per-row
+    // counts only when the caller asks for them (dmlRowCounts option,
+    // off by default for performance). The contract keeps dmlRowCounts
+    // optional - "where the vendor reports them" (docs/contract.md) -
+    // so this live suite opts in through the sanctioned vendorOptions
+    // passthrough, which doubles as the batch-path passthrough proof.
+    const result = await conn.executeMany(
       `INSERT INTO ${TABLE} (id, name) VALUES (:id, :name)`,
       [
         { id: 10, name: 'ten' },
         { id: 11, name: 'eleven' },
         { id: 12, name: 'twelve' },
       ],
+      { vendorOptions: { dmlRowCounts: true } },
     );
     expect(result.rowCount).toBe(3);
+    expect(result.dmlRowCounts).toEqual([1, 1, 1]);
     for (const id of [10, 11, 12]) {
       expect(await countRows(id)).toBe(1);
     }
   });
 
-  it('collects per-row batchErrors with preserved vendor codes', async () => {
+  it('collects per-row batchErrors with preserved vendor codes and rowIndex', async () => {
     await conn.execute(`INSERT INTO ${TABLE} (id, name) VALUES (20, 'twenty')`);
-    const result = await adapter.executeMany(
+    const result = await conn.executeMany(
       `INSERT INTO ${TABLE} (id, name) VALUES (:id, :name)`,
       [
         { id: 20, name: 'dupe' },
         { id: 21, name: 'twenty-one' },
       ],
-      { batchErrors: true },
+      { perRowErrors: true },
     );
     expect(result.batchErrors ?? []).toHaveLength(1);
-    expect(result.batchErrors?.[0]).toMatchObject({ code: 'vendor-error', vendorCode: 'ORA-00001' });
+    expect(result.batchErrors?.[0]).toMatchObject({ code: 'vendor-error', vendorCode: 'ORA-00001', rowIndex: 0 });
     // the vendor reports the failing iteration as `offset` on the raw error
     expect((result.batchErrors?.[0]?.cause as { offset?: number }).offset).toBe(0);
     expect(await countRows(21)).toBe(1); // the good row landed (connector committed it)

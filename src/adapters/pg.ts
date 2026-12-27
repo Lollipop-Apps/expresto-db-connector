@@ -43,22 +43,22 @@
 import { createHash } from 'node:crypto';
 import pg from 'pg';
 import { getCapabilities } from '../capabilities.js';
-import { normalizeBinds } from '../bind-normalize.js';
-import { scanPlaceholders } from '../bind-scan.js';
-import { ConnectorContractError, ConnectorError } from '../errors.js';
+import { chunkRows } from '../batch.js';
+import { scanSql } from '../bind-scan.js';
+import { ConnectorContractError, ConnectorError, withRowIndex } from '../errors.js';
 import { assertSavepointName } from '../transaction.js';
 import { translatePgSql, buildPgValues } from './pg-bind.js';
 import { mapPgError } from './pg-errors.js';
-import type { NormalizedBinds } from '../bind-normalize.js';
+import type { SqlToken } from '../bind-scan.js';
 import type { PgTranslation } from './pg-bind.js';
 import type { DriverName } from '../capabilities.js';
 import type {
+  AdapterBatchRequest,
+  AdapterBatchResult,
   AdapterExecuteRequest,
-  Bindings,
   Capabilities,
   ColumnMetaData,
   DriverAdapter,
-  ExtraBindsPolicy,
   NormalizedBind,
   ResultSet,
   TlsConfig,
@@ -103,16 +103,6 @@ export interface PgAdapterOptions {
    * point 13: pg keys like `sslmode` in here interact with the TLS
    * mapping - the central guard lands with P8.
    */
-  vendorOptions?: Record<string, unknown>;
-}
-
-/** Per-`executeMany` options (P4 adapter-level; P6 unifies it in the core). */
-export interface PgExecuteManyOptions {
-  /** Unified default `true` (JDBC autocommit parity). */
-  autoCommit?: boolean;
-  /** Strictness escape hatch for surplus bind values; default `error`. */
-  extraBinds?: ExtraBindsPolicy;
-  /** Passed through to each vendor query unfiltered (roadmap 4, point 7). */
   vendorOptions?: Record<string, unknown>;
 }
 
@@ -183,18 +173,19 @@ export interface PgAdapter extends DriverAdapter {
   /** P5 transaction primitives over the client-scoped transaction (docs/transactions.md). */
   readonly transactions: TransactionPrimitives;
   /**
-   * Array DML as a prepared-statement loop on one client, atomic per
-   * call (BEGIN/COMMIT around the loop on the autocommit path). Abort on
-   * first error - per-row batch errors are Oracle-only
-   * (capabilities.perRowBatchErrors = false). The matrix pins
-   * `batchMechanism: 'multi-row-values'` for pg; that mechanism is the
-   * unified P6 `executeMany`, documented in docs/adapters-postgres.md.
+   * P6 batch primitive (mechanism `multi-row-values`): INSERT-shaped
+   * statements become chunked multi-row VALUES on one client (chunked
+   * under the int16 parameter limit of the FE/BE Bind message, roadmap
+   * section 5); statements the VALUES mechanism cannot express (UPDATE,
+   * DELETE, INSERT..SELECT, ON CONFLICT, ...) run as a prepared-statement
+   * loop - pg's documented second path, atomic per call (BEGIN/COMMIT
+   * around the batch on the autocommit path) and abort-on-first-error
+   * with the failing row's `rowIndex` stamped (capabilities
+   * `batchAbortOnFirstError: true`, per-row error matrices are
+   * Oracle-only). The unified entry is `Connection.executeMany`
+   * (docs/contract.md, docs/adapters-postgres.md).
    */
-  executeMany(
-    sql: string,
-    rows: readonly Bindings[],
-    options?: PgExecuteManyOptions,
-  ): Promise<ResultSet>;
+  executeBatch(request: AdapterBatchRequest): Promise<AdapterBatchResult>;
   /** COMMIT the held `autoCommit: false` transaction and release its client. */
   commit(): Promise<void>;
   /** ROLLBACK the held `autoCommit: false` transaction and release its client. */
@@ -362,33 +353,93 @@ class PgAdapterImpl implements PgAdapter {
     }
   }
 
-  async executeMany(
-    sql: string,
-    rows: readonly Bindings[],
-    options: PgExecuteManyOptions = {},
-  ): Promise<ResultSet> {
-    if (!Array.isArray(rows)) {
-      throw new TypeError('[db-connector] pg executeMany: rows must be an array of bind sets');
+  /**
+   * P6 batch primitive (mechanism `multi-row-values`), see the
+   * `PgAdapter.executeBatch` doc for the contract. BEGIN belongs inside
+   * the error path (P4R N5): a client that dies exactly here must not
+   * escape the adapter seam unwrapped, and the client must not stay
+   * checked out - same rule as `execute`.
+   */
+  async executeBatch(request: AdapterBatchRequest): Promise<AdapterBatchResult> {
+    const { sql, bindMode, rows, autoCommit } = request;
+    for (const row of rows) assertInBindsOnly(row);
+    const translation = translatePgSql(sql, bindMode);
+    if (translation.paramCount > PG_MAX_BIND_PARAMS) {
+      // int16 protocol fact (roadmap section 5): no pg mechanism - not
+      // multi-row VALUES, not even the prepared loop - can carry this
+      // many parameters per Bind message. Refused before the roundtrip.
+      throw new ConnectorError(
+        'batch-parameter-limit',
+        `[db-connector] pg executeMany: the statement needs ${translation.paramCount} ` +
+          `parameters per row, but the PostgreSQL FE/BE Bind message carries at most ` +
+          `${PG_MAX_BIND_PARAMS} (int16, roadmap section 5); no batch mechanism can express ` +
+          `this statement - narrow the row shape (docs/adapters-postgres.md)`,
+      );
     }
-    if (rows.length === 0) {
-      return { rowCount: 0 }; // no roundtrip for an empty batch (JDBC parity)
-    }
-    const autoCommit = options.autoCommit ?? true;
-    const policy = options.extraBinds ?? 'error';
-    const scan = scanPlaceholders(sql);
-    const normalizedRows = rows.map((row) => normalizeBinds(scan, row, policy));
-    for (const row of normalizedRows) assertInBindsOnly(row.binds);
-    const translation = translatePgSql(sql, modeOf(normalizedRows));
+    const layout = findMultiRowValuesLayout(translation.sql);
 
     const held = !autoCommit;
     const client = held ? await this.acquireTransaction() : await this.acquire();
-    let rowCount: number;
+    let rowCount = 0;
+    // Review N2: RETURNING rows must survive the batch. The vendor rows
+    // of every statement (chunk or loop iteration) concatenate in
+    // execution order into one `rows` array; `metaData` is described
+    // once from the first result that carries fields (same statement
+    // shape throughout). DML-only batches report no rows (pg's empty
+    // arrays still merge to an empty `rows`, mirroring `execute`).
+    const mergedRows: unknown[] = [];
+    let mergedFields: readonly PgField[] | undefined;
+    let sawRows = false;
+    const collectRows = (raw: PgDriverResult): void => {
+      if (raw.rows !== undefined) {
+        sawRows = true;
+        mergedRows.push(...raw.rows);
+      }
+      if (mergedFields === undefined && raw.fields !== undefined && raw.fields.length > 0) {
+        mergedFields = raw.fields;
+      }
+    };
+    let mergedMetaData: ColumnMetaData[] | undefined;
     try {
-      // BEGIN belongs inside the error path (P4R N5): a client that dies
-      // exactly here must not escape the adapter seam unwrapped, and the
-      // client must not stay checked out - same rule as `execute`.
       if (!held) await runRaw(client, { text: 'BEGIN' });
-      rowCount = await this.runBatchRows(client, translation, normalizedRows);
+      if (layout === undefined) {
+        // Prepared-loop path (statements multi-row VALUES cannot
+        // express): one prepared execution per row inside this call's
+        // transaction. Abort-on-first-error; the failing row is known.
+        for (let index = 0; index < rows.length; index += 1) {
+          const values = buildPgValues(translation, rows[index] as NormalizedBind[]);
+          try {
+            const raw = await this.run(client, translation, values, !held, request.vendorOptions);
+            rowCount += typeof raw.rowCount === 'number' ? raw.rowCount : 0;
+            collectRows(raw);
+          } catch (error) {
+            throw withRowIndex(mapPgError(error), index);
+          }
+        }
+      } else {
+        // Multi-row VALUES path: chunkSize rows per statement, shrunk to
+        // the int16 parameter limit (floor(65535 / paramsPerRow)).
+        const chunkRowsPerCall = pgBatchChunkRows(translation.paramCount, request.chunkSize);
+        for (const chunk of chunkRows(rows, chunkRowsPerCall)) {
+          const multi = buildMultiRowStatement(translation, layout, chunk.length);
+          const values: unknown[] = [];
+          for (const row of chunk) values.push(...buildPgValues(translation, row));
+          const raw = await this.run(
+            client,
+            { sql: multi.sql, params: translation.params, paramCount: multi.paramCount },
+            values,
+            !held,
+            request.vendorOptions,
+          );
+          rowCount += typeof raw.rowCount === 'number' ? raw.rowCount : 0;
+          collectRows(raw);
+        }
+      }
+      if (mergedFields !== undefined) {
+        // Catalog probes ride the same client, inside the transaction
+        // frame (read-only, cheap and cached like on the execute path).
+        mergedMetaData = await this.describeColumns(client, mergedFields);
+      }
       if (!held) await runRaw(client, { text: 'COMMIT' });
     } catch (error) {
       if (!held) {
@@ -404,22 +455,10 @@ class PgAdapterImpl implements PgAdapter {
       throw mapPgError(error);
     }
     if (!held) await this.release(client);
-    return { rowCount };
-  }
-
-  /** One prepared-statement loop over the normalized rows; sums rowCounts. */
-  private async runBatchRows(
-    client: PgDriverClient,
-    translation: PgTranslation,
-    rows: readonly NormalizedBinds[],
-  ): Promise<number> {
-    let rowCount = 0;
-    for (const row of rows) {
-      const values = buildPgValues(translation, row.binds);
-      const raw = await runRaw(client, { text: translation.sql, values });
-      rowCount += typeof raw.rowCount === 'number' ? raw.rowCount : 0;
-    }
-    return rowCount;
+    const result: AdapterBatchResult = { rowCount };
+    if (sawRows) result.rows = mergedRows;
+    if (mergedMetaData !== undefined) result.metaData = mergedMetaData;
+    return result;
   }
 
   async commit(): Promise<void> {
@@ -753,9 +792,159 @@ function catalogKey(relid: number, attnum: number): string {
   return `${relid}:${attnum}`;
 }
 
-function modeOf(rows: readonly NormalizedBinds[]): 'named' | 'positional' | 'none' {
-  const mode = rows[0]?.mode ?? 'none';
-  return mode;
+// ---------------------------------------------------------------------------
+// multi-row VALUES mechanism (roadmap P6, matrix `multi-row-values`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Hard protocol fact (roadmap section 5, confirmed by the advisory): the
+ * Bind message parameter count is int16 in the PostgreSQL FE/BE protocol,
+ * so one statement carries at most 65535 parameters - the bound the pg
+ * batch mechanism shrinks its chunks to.
+ */
+export const PG_MAX_BIND_PARAMS = 65535;
+
+/**
+ * Rows per multi-row VALUES call: `min(chunkSize, floor(65535 /
+ * paramsPerRow))` - the caller's chunkSize may only shrink, never widen,
+ * past the int16 protocol bound. Exported for the offline unit pins.
+ */
+export function pgBatchChunkRows(paramsPerRow: number, chunkSize: number | undefined): number {
+  const byProtocol = paramsPerRow <= 0 ? Infinity : Math.floor(PG_MAX_BIND_PARAMS / paramsPerRow);
+  return Math.min(byProtocol, chunkSize ?? Infinity);
+}
+
+/** Tuple geometry of a rewritable INSERT (offsets into the translated text). */
+interface MultiRowValuesLayout {
+  /** Offset of the `(` that opens the sole top-level VALUES tuple. */
+  tupleStart: number;
+  /** Offset one past the `)` that closes it. */
+  tupleEnd: number;
+  /** Placeholder tokens inside the tuple, in text order. */
+  placeholders: readonly SqlToken[];
+}
+
+function isWordChar(c: string | undefined): boolean {
+  return c !== undefined && /[A-Za-z0-9_$]/.test(c);
+}
+
+function skipWs(text: string, from: number): number {
+  let i = from;
+  while (i < text.length && /\s/.test(text[i] as string)) i += 1;
+  return i;
+}
+
+/** True when `word` occurs at `pos` of `text` as a whole word (case-insensitive). */
+function matchesWord(text: string, pos: number, word: string): boolean {
+  if (pos + word.length > text.length) return false;
+  if (isWordChar(text[pos - 1])) return false;
+  const end = pos + word.length;
+  if (isWordChar(text[end])) return false;
+  return text.slice(pos, end).toUpperCase() === word;
+}
+
+/**
+ * Detect the one statement shape the multi-row mechanism can replicate:
+ * `INSERT ... VALUES (tuple) [RETURNING ...]` with exactly one top-level
+ * VALUES clause, one tuple and no placeholder outside that tuple.
+ * Everything else (UPDATE, DELETE, INSERT..SELECT, multi-tuple VALUES,
+ * ON CONFLICT, DEFAULT VALUES, a RETURNING body carrying a placeholder)
+ * is `undefined` and takes the prepared-loop path. The structure scan runs
+ * over a copy where literals, comments and quoted identifiers are
+ * neutralized to spaces (same length, so offsets survive); the tuple's
+ * interior is only ever edited at placeholder token positions, so string
+ * contents are never rewritten (roadmap 4: no silent SQL rewriting
+ * beyond the pinned pg translation and this mechanism).
+ */
+function findMultiRowValuesLayout(sql: string): MultiRowValuesLayout | undefined {
+  const masked = Array.from(sql);
+  const placeholders: SqlToken[] = [];
+  for (const token of scanSql(sql)) {
+    if (token.kind === 'placeholder') {
+      placeholders.push(token);
+      continue;
+    }
+    for (let i = token.start; i < token.end; i += 1) masked[i] = ' ';
+  }
+  const text = masked.join('');
+
+  const insertAt = skipWs(text, 0);
+  if (!matchesWord(text, insertAt, 'INSERT')) return undefined;
+
+  // first top-level VALUES keyword (paren depth 0; parenthesized
+  // sub-selects may contain their own VALUES, those are not ours)
+  let i = insertAt + 'INSERT'.length;
+  let depth = 0;
+  let valuesEnd = -1;
+  for (; i < text.length; i += 1) {
+    const c = text[i] as string;
+    if (c === '(') depth += 1;
+    else if (c === ')') depth -= 1;
+    else if (depth === 0 && (c === 'V' || c === 'v') && matchesWord(text, i, 'VALUES')) {
+      valuesEnd = i + 'VALUES'.length;
+      break;
+    }
+  }
+  if (valuesEnd < 0) return undefined;
+
+  const open = skipWs(text, valuesEnd);
+  if (text[open] !== '(') return undefined; // `DEFAULT VALUES` etc.
+  depth = 0;
+  let close = open;
+  for (; close < text.length; close += 1) {
+    const c = text[close] as string;
+    if (c === '(') depth += 1;
+    else if (c === ')') {
+      depth -= 1;
+      if (depth === 0) break;
+    }
+  }
+  if (close >= text.length) return undefined; // unbalanced: not our business
+  const tupleEnd = close + 1;
+  const tail = text.slice(tupleEnd);
+  const tailTrimmed = tail.replace(/^\s+/, '');
+  if (tailTrimmed !== '' && !matchesWord(tailTrimmed, 0, 'RETURNING')) return undefined;
+
+  // Review N2 (dbconn-p6-2026-12-27): a placeholder OUTSIDE the tuple
+  // (typical: a RETURNING body like `b * $2`) cannot survive tuple
+  // replication - the renumbering only reaches into the tuple, so every
+  // emitted row would read the same statement-wide slot (row 0's value)
+  // while the later rows' values sit unreferenced in the array. Such a
+  // statement is not expressible as multi-row VALUES: report no layout
+  // and let the prepared loop bind each row's own values.
+  const tuplePlaceholders = placeholders.filter(
+    (token) => token.start >= open && token.end <= tupleEnd,
+  );
+  if (tuplePlaceholders.length !== placeholders.length) return undefined;
+  return { tupleStart: open, tupleEnd, placeholders: tuplePlaceholders };
+}
+
+/**
+ * Replicate the VALUES tuple `rowCount` times, renumbering each row's
+ * placeholders to `$${row * paramCount + n}` (row-major parameter order,
+ * matching the concatenated values array). Text outside placeholder
+ * tokens is copied byte-exact.
+ */
+function buildMultiRowStatement(
+  translation: PgTranslation,
+  layout: MultiRowValuesLayout,
+  rowCount: number,
+): { sql: string; paramCount: number } {
+  const sql = translation.sql;
+  const stride = translation.paramCount;
+  const parts: string[] = [sql.slice(0, layout.tupleStart)];
+  for (let row = 0; row < rowCount; row += 1) {
+    if (row > 0) parts.push(', ');
+    parts.push('(');
+    let last = layout.tupleStart + 1;
+    for (const token of layout.placeholders) {
+      parts.push(sql.slice(last, token.start), `$${row * stride + (token.index as number)}`);
+      last = token.end;
+    }
+    parts.push(sql.slice(last, layout.tupleEnd - 1), ')');
+  }
+  parts.push(sql.slice(layout.tupleEnd));
+  return { sql: parts.join(''), paramCount: stride * rowCount };
 }
 
 /** OUT/INOUT emulation for pg (CALL result rows, roadmap 3.4) is P9 scope. */

@@ -220,6 +220,59 @@ property, invalid `dir`/`maxSize`/`maxArraySize`/`type`, invalid
 part of the family: their purpose is to surface a bug fast, not to
 prevent a roundtrip.
 
+## executeMany (roadmap P6)
+
+`connection.executeMany(sql, rows, options?)` executes one statement for
+many bind rows. Every row faces the **same strictness as `execute`**, and
+all of it runs BEFORE the first roundtrip: a placeholder violation in row
+5 aborts the whole call (`unknown-placeholder`, `extra-binds-*`,
+`mixed-bind-modes`, ...) and the vendor never sees a single row. An empty
+`rows` array returns `{ rowCount: 0 }` without a roundtrip and without
+events (JDBC parity).
+
+The batching mechanism is chosen by `capabilities.batchMechanism`, never
+by a driver switch in the core: Oracle and MariaDB map to `native-batch`,
+pg to chunked `multi-row-values` (INSERT-shaped statements) with a
+prepared-statement loop for statements that shape cannot express - which
+includes any placeholder outside the single VALUES tuple (e.g. in a
+`RETURNING` body): tuple replication would bind every emitted row to
+row 0's value, so such statements take the loop, which binds each row's
+own values. `options.chunkSize` (positive integer) splits the rows into vendor
+roundtrips; pg additionally shrinks chunks to respect the int16 parameter
+limit of the Bind message (65535 per statement, `batch-parameter-limit`
+refuses a row shape that exceeds it even for one row). With `chunkSize`
+unset the batch is ONE vendor call, so its atomicity is exactly the
+mechanism's.
+
+**There is no silent row-by-row fallback.** An adapter without a batch
+primitive refuses with `batch-unsupported` instead of quietly looping;
+row-by-row execution happens only through the explicit
+`options.rowByRow: true` escape hatch, which runs the normal `execute`
+path per row (per-row events, abort at the first failing row with that
+row's `rowIndex`).
+
+Result shape: `{ rowCount, rows?, metaData?, dmlRowCounts?, batchErrors?, outBinds? }`.
+`rowCount` is the total affected rows; `rows` and `metaData` are carried
+by result-producing statements (pg `RETURNING` on either mechanism path,
+and the `rowByRow` escape hatch) - the vendor result rows of every
+statement concatenated in row order; `dmlRowCounts` carries per-row
+counts where the vendor reports them; `outBinds` (Oracle array DML) keys
+per bind name with one value array per key. Row failures come back as
+`ConnectorError`s whose `rowIndex` is the 0-based index into the
+request's `rows` (global across chunks). The two error styles are
+capability-gated BEFORE the roundtrip: `options.perRowErrors` (collect
+row failures into `batchErrors` instead of throwing) requires
+`capabilities.perRowBatchErrors` - Oracle only - and is refused otherwise
+with `unsupported-per-row-errors`; the abort-on-first-error drivers
+(MariaDB bulk, pg loop) throw the mapped error, and because the vendor
+names no failing row there, that error carries no `rowIndex` (pg's loop
+path is the one exception: it knows the row). `rowByRow` combined with
+`perRowErrors` is a `TypeError` (contradiction), and `rowByRow` never
+returns `outBinds` - the contract keys `outBinds` to array DML, and the
+escape hatch is row-wise `execute`. Options: `autoCommit`
+(default `true`), `extraBinds` (same semantics as `execute`),
+`vendorOptions` (the only vendor passthrough, roadmap rule 6).
+
 ## Transactions (roadmap P5)
 
 `connection.withTransaction(work, options?)` runs `work` inside one
@@ -274,9 +327,9 @@ code in P12.
 | `outBindsEmulated` | OUT semantics are emulated (declared-type, no REF CURSOR), not vendor-native (roadmap 2.1) |
 | `packages` | PL/SQL packages as a concept (Oracle only; pg/MariaDB know schemas only, roadmap 2.2) |
 | `packageIntrospection` | package introspection through the connector API (Oracle vendor concept; the connector surface is v2, roadmap P9) |
-| `perRowBatchErrors` | per-row error matrix like Oracle `batchErrors` (Oracle only, roadmap 2.3) |
-| `batchAbortOnFirstError` | batch aborts at the first failing row (MariaDB `batch()`, pg loop) |
-| `batchMechanism` | the mechanism this vendor maps to (P6) |
+| `perRowBatchErrors` | per-row error matrix like Oracle `batchErrors` (Oracle only, roadmap 2.3); gates the unified `executeMany` option `perRowErrors` - requesting it elsewhere is refused as `unsupported-per-row-errors` before the roundtrip (P6) |
+| `batchAbortOnFirstError` | batch aborts at the first failing row (MariaDB `batch()`, pg loop); the thrown error carries no `rowIndex` where the vendor names no failing row (pg's prepared-loop path knows the row and stamps it) |
+| `batchMechanism` | the mechanism the unified `Connection.executeMany` uses on this vendor (P6): `native-batch` = vendor array DML, `multi-row-values` = chunked multi-row INSERT (chunked under the int16 Bind limit of 65535 parameters, prepared-statement loop for statements the shape cannot express); the core routes exclusively through this value, never a driver name |
 | `connectionTagging` | connection tagging (Oracle thick mode only; all v1 defaults are thin, hence false) |
 | `namedBinds` | driver understands `:name` itself (pg: false, the core translator applies, roadmap 3.3) |
 | `savepoints` | named savepoints inside an open transaction (P5; all three v1 drivers: true, Oracle's `RELEASE` is the documented no-op - docs/transactions.md) |
@@ -302,6 +355,13 @@ The oracle `packageIntrospection` cell is false because the matrix
 tracks the connector API: Oracle can introspect packages vendor-natively
 (e.g. via its data dictionary), while the connector's own introspection
 surface is explicitly v2 (roadmap P9).
+
+Since P6 the batch cells are load-bearing routing data, not comments:
+`executeMany` asks `batchMechanism` for the mechanism, `perRowBatchErrors`
+for whether `perRowErrors` may be offered at all, and the adapter's batch
+primitive for the execution itself - a missing primitive refuses as
+`batch-unsupported` instead of degrading to row-by-row (docs/contract.md
+"executeMany").
 
 The `isolationLevels` cells are live-read on the test instances (P5):
 pg speaks all four levels (`SHOW transaction_isolation` read-back; it
@@ -341,7 +401,7 @@ unsubscribe function. The core emits per execution:
 
 | Event | When | Payload |
 |---|---|---|
-| `before-execute` | after all strictness checks, immediately before the adapter roundtrip | `maskedSql`, `bindMode`, `bindCount`, `hasOutBinds` |
+| `before-execute` | after all strictness checks, immediately before the adapter roundtrip | `maskedSql`, `bindMode`, `bindCount`, `hasOutBinds`, optional `rowCount` (batches only) |
 | `after-execute` | after a successful roundtrip | `maskedSql`, `durationMs`, `rowCount` |
 | `error` | on contract failures (pre-roundtrip) and on adapter failures (wrapped) | `maskedSql`, `durationMs`, `error` (always a `ConnectorError`) |
 | `warning` | contract notices: `out-default-type`, `out-default-size`, `out-binds-emulated`, `extra-binds-ignored` | `code`, `message`, optional `bindName` |
@@ -356,6 +416,10 @@ Semantics:
 - **Ordering:** a strictness failure fires `error` without
   `before-execute` (nothing reached the adapter). An adapter failure
   fires `before-execute` then `error`, never `after-execute`.
+- **Batches (P6):** `executeMany` fires the same trio per batch
+  roundtrip (the `rowByRow` escape hatch fires it per row); its
+  `before-execute` carries the batch row count in the optional
+  `rowCount`, its `after-execute` the total affected rows.
 - **Programming errors** (`TypeError` from argument validation) do not
   fire `error`; they surface the bug directly.
 - **Listener exceptions are caught and ignored.** Listeners are
@@ -650,21 +714,26 @@ iteration) on `cause`.
 
 ## executeMany (array DML)
 
-Adapter-level entry point until the unified `Connection.executeMany`
-lands in P6 (capabilities: `batchMechanism: 'native-batch'`,
-`perRowBatchErrors: true`):
+The unified `Connection.executeMany` (P6, docs/contract.md) routes here
+through `capabilities.batchMechanism: 'native-batch'` and
+`perRowBatchErrors: true`; the adapter primitive behind it is
+`executeBatch`. Per-row mode is the contract option `perRowErrors`:
 
 ```ts
-const result = await adapter.executeMany(
+const result = await conn.executeMany(
   'INSERT INTO t (id, name) VALUES (:id, :name)',
   [{ id: 1, name: 'one' }, { id: 2, name: 'two' }],
-  { batchErrors: true },
+  { perRowErrors: true },
 );
 // result.rowCount = rowsAffected; result.batchErrors = ConnectorError[]
+//   each carrying the 0-based rowIndex into `rows` (global across chunks)
 ```
 
 - Rows must be homogeneous; the first row defines the bind slots.
 - Empty row array: no roundtrip, `rowCount: 0`.
+- `chunkSize` splits the rows into several vendor `executeMany` calls on
+  ONE session; OUT batch values are transposed per chunk into the same
+  keyed arrays, row indexes stay global.
 - Plain derived IN rows send no `bindDefs` (the vendor infers from the
   data - live-verified). Declared types, OUT/INOUT binds or size hints
   build full vendor `bindDefs`; for STRING IN binds the connector
@@ -673,6 +742,12 @@ const result = await adapter.executeMany(
   `NJS-057`, live-verified). An OUT/INOUT slot whose values are all
   `null` cannot infer a type and fails fast with a TypeError instead of
   a cryptic vendor error.
+- **`dmlRowCounts` on request (live-verified):** oracledb thin fills
+  per-row counts only when the call asks with `dmlRowCounts: true`
+  (off by default for performance). The contract keeps `dmlRowCounts`
+  optional, so its absence is not a defect; a caller opts in through
+  `vendorOptions: { dmlRowCounts: true }` (the live suite does exactly
+  that, which also proves the batch-path passthrough).
 - **batchErrors quirk (live-verified, driver JSDoc confirms):** a
   `batchErrors: true` run starts a transaction but the **vendor never
   commits it, even with `autoCommit: true`** - the application must
@@ -681,9 +756,9 @@ const result = await adapter.executeMany(
   the session (JDBC autocommit parity: valid rows persist, failures are
   reported per row); with `autoCommit: false` the session stays held
   for `commit()`/`rollback()`.
-- Batch-row normalization warnings are not wired to the event seam
-  until P6's unified `executeMany` (they are computed but currently
-  dropped; documented limitation).
+- Batch-row normalization warnings arrive on the event seam since P6,
+  deduplicated per call (identical notices across homogeneous rows are
+  emitted once).
 
 ## Metadata normalization
 
@@ -814,16 +889,22 @@ nichts.
 
 ## Array-DML: natives Batch (capabilities `batchMechanism: 'native-batch'`)
 
-`adapter.executeMany(sql, rows)` nutzt das Vendor-`batch()`
-(COM_STMT_BULK_EXECUTE). Verhalten laut Matrix und live bestätigt:
-Abbruch beim ersten Fehler ohne Zeilendetails
+Der vereinheitlichte Eintritt `Connection.executeMany` (P6,
+docs/contract.md) läuft über das Adapter-Primitiv `executeBatch`, das das
+Vendor-`batch()` (COM_STMT_BULK_EXECUTE) pro Chunk aufruft. Verhalten laut
+Matrix und live bestätigt: Abbruch beim ersten Fehler ohne Zeilendetails
 (`batchAbortOnFirstError: true`, `perRowBatchErrors: false`); der
-gemappte Vendor-Fehler wird geworfen. `rowCount` ist die Summe der
+gemappte Vendor-Fehler wird geworfen und trägt bewusst **keinen**
+`rowIndex` (der Vendor nennt die fehlernde Zeile nicht; wer
+`perRowErrors` verlangt, wird vom Kern-Gate vor dem Roundtrip mit
+`unsupported-per-row-errors` abgewiesen). `rowCount` ist die Summe der
 gemeldeten affectedRows, `dmlRowCounts` die Liste je Zeile. Live-
-Beobachtung 12.3: ein abgebrochener Bulk ließ **keine** Zeilen angewendet,
-auch keine vor der fehlerhaften Zeile. Leere `rows`-Liste: `rowCount 0`
-ohne Roundtrip. Homogene Zeilenform (Named/Positional) verlangt der
-Contract. Die Vereinheitlichung dieser Seam kommt mit P6.
+Beobachtung 12.3: ein
+abgebrochener Bulk ließ **keine** Zeilen angewendet, auch keine vor der
+fehlerhaften Zeile; diese Garantie gilt pro Bulk-Aufruf - ein explizites
+`chunkSize` macht jeden Chunk zu einem eigenen Bulk. Leere `rows`-Liste:
+`rowCount 0` ohne Roundtrip. Homogene Zeilenform (Named/Positional)
+verlangt der Contract.
 
 ## Fehlerfamilie (docs/contract.md)
 
@@ -1046,15 +1127,43 @@ statement error keeps the client held: the session enters aborted state
 `connectionsInUse()` reports `totalCount - idleCount` from the vendor
 pool (undefined before the pool exists).
 
-## executeMany (prepared loop until P6)
+## executeMany (multi-row VALUES + prepared loop, unified since P6)
 
-`adapter.executeMany(sql, rows, options?)` runs the rows as a prepared
-statement loop on one client: autocommit wraps the loop in
+The unified `Connection.executeMany` (P6, docs/contract.md) routes here
+through `capabilities.batchMechanism: 'multi-row-values'`; the adapter
+primitive behind it is `executeBatch`. Two mechanism paths, chosen by
+statement shape, never by caller flag:
+
+- **INSERT-shaped statements** (`INSERT ... VALUES (tuple) [RETURNING
+  ...]`, exactly one top-level VALUES clause and no placeholder outside
+  the tuple) are rewritten to chunked multi-row VALUES: one statement per
+  at most `chunkSize` rows, further
+  shrunk to `floor(65535 / paramsPerRow)` because the Bind message
+  parameter count is int16 (roadmap section 5; a row shape exceeding 65535
+  parameters is refused up front as `batch-parameter-limit` - no pg
+  mechanism can carry it). Only placeholder tokens are renumbered
+  (`$row*params+n`, row-major, matching the concatenated values array);
+  literals and quoted identifiers inside the tuple are copied byte-exact.
+- **Everything else** (UPDATE, DELETE, INSERT..SELECT, ON CONFLICT,
+  multi-tuple VALUES, an INSERT whose RETURNING body carries a
+  placeholder, ...) runs as a prepared-statement loop on one client.
+  The RETURNING case is review N2 (dbconn-p6-2026-12-27): a body
+  placeholder outside the tuple cannot be renumbered per row, so the
+  replicated statement would make every emitted row read row 0's value
+  while the later rows' values sit unreferenced - not expressible as
+  multi-row VALUES, and the loop binds each row's own values anyway.
+
+Both paths share the transaction frame: autocommit wraps the batch in
 BEGIN/COMMIT (abort on first error rolls the whole batch back),
-`autoCommit: false` joins the held transaction. Empty rows means no
-roundtrip. Per-row batch errors are Oracle-only
-(`perRowBatchErrors = false`); the matrix's pg `batchMechanism`
-(multi-row VALUES) is the unified P6 `executeMany` scope. Core bind
+`autoCommit: false` joins the held transaction. Both paths also
+concatenate the vendor result rows of a result-producing statement
+(`RETURNING`) in execution order into the batch result's `rows`, with
+`metaData` described once from the first result carrying fields; a
+DML-only batch reports no rows. The loop path aborts at
+the first failing row and stamps its `rowIndex` (it knows the row);
+multi-row VALUES failures are statement-level and carry no `rowIndex`.
+Per-row error matrices stay Oracle-only (`perRowErrors` is gated as
+`unsupported-per-row-errors`). Empty rows means no roundtrip. Core bind
 strictness runs per row before any roundtrip.
 
 ## Error mapping
@@ -1106,7 +1215,6 @@ descriptor rides along as `vendorType` (roadmap P7 passthrough).
 - OUT/INOUT emulation (CALL result rows, roadmap 3.4) is P9 scope;
   offending binds fail honestly with `unsupported-out-param`.
 - TLS mapping and the vendorOptions sslmode guard: P8.
-- Unified `executeMany`/tx control in the core: P6.
 - `SET ROLE`, advisory locking and other session escape hatches: not
   adapter scope.
 
@@ -1328,8 +1436,8 @@ The v1 release gate lives in `tests/integration/shop-corpus.ts`: the
 ten DDL/DML steps of the `shop` model
 ([test-data-model.md](test-data-model.md)) with identical assertions
 per driver, executed through the connector contract only (`:name`
-binds, the adapter-level `executeMany` seam, the unified error family;
-vendor SQL only inside the dialect resource
+binds, the unified `Connection.executeMany` since P6, the unified error
+family; vendor SQL only inside the dialect resource
 [shop-dialects.json](../tests/integration/shop-dialects.json), whose
 shape a unit test guards). The lanes
 `shop.oracle.test.ts`, `shop.pg.test.ts` and `shop.mariadb.test.ts`

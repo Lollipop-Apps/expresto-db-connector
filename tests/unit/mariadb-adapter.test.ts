@@ -613,7 +613,7 @@ describe('OUT bind refusal (P9 pointer, roadmap risk 3)', () => {
       ),
     ).rejects.toMatchObject({ code: 'unsupported-out-param' });
     await expect(
-      adapter.executeMany('CALL p(?, ?)', [[{ val: 1 }, { val: null, dir: 'out' }] as never]),
+      createConnection(adapter).executeMany('CALL p(?, ?)', [[{ val: 1 }, { val: null, dir: 'out' }]]),
     ).rejects.toMatchObject({ code: 'unsupported-out-param' });
     expect(client.attrs).toHaveLength(0);
     await adapter.close();
@@ -729,11 +729,12 @@ describe('mariadb adapter: P5 dialect pins (one-shot isolation, prepared-route s
 // native batch (capabilities.batchMechanism: native-batch)
 // ---------------------------------------------------------------------------
 
-describe('executeMany on vendor batch()', () => {
+describe('executeMany unified via the core on vendor batch() (roadmap P6)', () => {
   it('empty rows -> rowCount 0 without a roundtrip', async () => {
     const client = new FakeClient();
     const adapter = createMariaDbAdapter(baseOptions(), { client });
-    const result = await adapter.executeMany('INSERT INTO t VALUES (:a)', []);
+    const conn = createConnection(adapter);
+    const result = await conn.executeMany('INSERT INTO t VALUES (:a)', []);
     expect(result.rowCount).toBe(0);
     expect(client.attrs).toHaveLength(0);
     await adapter.close();
@@ -743,7 +744,8 @@ describe('executeMany on vendor batch()', () => {
     const client = new FakeClient();
     client.poolBatchResult = [okPacket(1), okPacket(1), okPacket(1)];
     const adapter = createMariaDbAdapter(baseOptions(), { client });
-    const result = await adapter.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }, { a: 2 }, { a: 3 }]);
+    const conn = createConnection(adapter);
+    const result = await conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }, { a: 2 }, { a: 3 }]);
     expect(result.rowCount).toBe(3);
     expect(result.dmlRowCounts).toEqual([1, 1, 1]);
     const pool = lastPool(client);
@@ -757,7 +759,8 @@ describe('executeMany on vendor batch()', () => {
     const client = new FakeClient();
     client.poolBatchResult = [okPacket(1), okPacket(1)];
     const adapter = createMariaDbAdapter(baseOptions(), { client });
-    await adapter.executeMany('INSERT INTO t VALUES (?, ?)', [[1, 'a'], [2, 'b']]);
+    const conn = createConnection(adapter);
+    await conn.executeMany('INSERT INTO t VALUES (?, ?)', [[1, 'a'], [2, 'b']]);
     const command = lastPool(client).connections[0]?.batchCommands[0] as MariaDbBatchCommand;
     expect(command.sql).toBe('INSERT INTO t VALUES (:__dbconn_p0, :__dbconn_p1)');
     expect(command.values).toEqual([
@@ -767,10 +770,27 @@ describe('executeMany on vendor batch()', () => {
     await adapter.close();
   });
 
+  it('chunkSize splits the bulk into per-chunk vendor batch calls', async () => {
+    const client = new FakeClient();
+    const adapter = createMariaDbAdapter(baseOptions(), { client });
+    const conn = createConnection(adapter);
+    const result = await conn.executeMany(
+      'INSERT INTO t VALUES (:a)',
+      [{ a: 1 }, { a: 2 }, { a: 3 }, { a: 4 }, { a: 5 }],
+      { chunkSize: 2 },
+    );
+    const commands = lastPool(client).connections[0]?.batchCommands as MariaDbBatchCommand[];
+    expect(commands).toHaveLength(3);
+    expect(commands.map((command) => command.values.length)).toEqual([2, 2, 1]);
+    expect(result.rowCount).toBe(3); // one okPacket(1) canned per batch call
+    await adapter.close();
+  });
+
   it('autoCommit:false runs the batch inside the held transaction', async () => {
     const client = new FakeClient();
     const adapter = createMariaDbAdapter(baseOptions(), { client });
-    await adapter.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }], { autoCommit: false });
+    const conn = createConnection(adapter);
+    await conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }], { autoCommit: false });
     const held = (client.pools[0] as FakePool).connections[0] as FakeConnection;
     expect(held.begins).toBe(1);
     expect(held.releases).toBe(0);
@@ -779,22 +799,60 @@ describe('executeMany on vendor batch()', () => {
     await adapter.close();
   });
 
-  it('abort-on-first-error: the mapped vendor error is thrown, session released', async () => {
+  it('abort-on-first-error: the mapped vendor error is thrown, session released, no rowIndex (vendor is silent)', async () => {
     const client = new FakeClient();
     client.failBatchWith = sqlError(1062, '23000', 'ER_DUP_ENTRY', 'dup in bulk');
     const adapter = createMariaDbAdapter(baseOptions(), { client });
-    await expect(adapter.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }])).rejects.toMatchObject({
-      code: VENDOR_ERROR_CODE,
-      vendorCode: '1062',
-    });
+    const conn = createConnection(adapter);
+    const error = await conn
+      .executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }])
+      .then(() => undefined, (caught: unknown) => caught as ConnectorError);
+    expect(error).toMatchObject({ code: VENDOR_ERROR_CODE, vendorCode: '1062' });
+    // COM_STMT_BULK_EXECUTE names no failing row: the connector must not invent one
+    expect((error as ConnectorError).rowIndex).toBeUndefined();
     expect(lastPool(client).activeConnections()).toBe(0);
+    await adapter.close();
+  });
+
+  it('perRowErrors is refused up front (matrix: perRowBatchErrors = false)', async () => {
+    const client = new FakeClient();
+    const adapter = createMariaDbAdapter(baseOptions(), { client });
+    const conn = createConnection(adapter);
+    await expect(
+      conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }], { perRowErrors: true }),
+    ).rejects.toMatchObject({ code: 'unsupported-per-row-errors' });
+    expect(client.attrs).toHaveLength(0); // gate fired before any pool
+    await adapter.close();
+  });
+
+  it('OUT binds stay refused on the batch path too (P9 pointer)', async () => {
+    const client = new FakeClient();
+    const adapter = createMariaDbAdapter(baseOptions(), { client });
+    const conn = createConnection(adapter);
+    await expect(
+      conn.executeMany('CALL p(:a, :o)', [
+        { a: 1, o: { val: null, dir: 'out', type: 'number' } },
+      ]),
+    ).rejects.toMatchObject({ code: 'unsupported-out-param' });
+    await adapter.close();
+  });
+
+  it('rowByRow escape hatch runs the normal execute route, never batch()', async () => {
+    const client = new FakeClient();
+    const adapter = createMariaDbAdapter(baseOptions(), { client });
+    const conn = createConnection(adapter);
+    await conn.executeMany('INSERT INTO t VALUES (:a)', [{ a: 1 }, { a: 2 }], { rowByRow: true });
+    const pool = lastPool(client);
+    expect(pool.connections.flatMap((conn2) => conn2.batchCommands)).toHaveLength(0);
+    expect(pool.connections.reduce((sum, conn2) => sum + conn2.commands.length, 0)).toBe(2);
     await adapter.close();
   });
 
   it('rejects non-array rows', async () => {
     const client = new FakeClient();
     const adapter = createMariaDbAdapter(baseOptions(), { client });
-    await expect(adapter.executeMany('INSERT INTO t VALUES (:a)', 'nope' as never)).rejects.toThrow(TypeError);
+    const conn = createConnection(adapter);
+    await expect(conn.executeMany('INSERT INTO t VALUES (:a)', 'nope' as never)).rejects.toThrow(TypeError);
     await adapter.close();
   });
 });

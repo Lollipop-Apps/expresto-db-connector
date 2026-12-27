@@ -64,6 +64,56 @@ export interface ExecuteOptions {
   vendorOptions?: Record<string, unknown>;
 }
 
+/**
+ * Per-`executeMany` options (roadmap P6, docs/contract.md). The unified
+ * surface carries no vendor knobs: vendor specifics travel exclusively in
+ * `vendorOptions` (roadmap 4, point 7).
+ */
+export interface ExecuteManyOptions {
+  /**
+   * Commit on success. Unified default `true` (JDBC autocommit parity),
+   * same semantics as `execute`.
+   */
+  autoCommit?: boolean;
+  /** Strictness escape hatch for surplus bind values; default `error`. */
+  extraBinds?: ExtraBindsPolicy;
+  /**
+   * Maximum rows per vendor roundtrip. Positive integer; the mechanism
+   * may apply a stricter bound (pg shrinks chunks to the int16 parameter
+   * limit of the FE/BE protocol, roadmap section 5). Without it the
+   * mechanism decides: native batches send all rows in one call.
+   */
+  chunkSize?: number;
+  /**
+   * Collect per-row failures instead of aborting at the first one.
+   * Requires `capabilities.perRowBatchErrors` (Oracle); requesting it on
+   * an abort-on-first-error driver raises `unsupported-per-row-errors`
+   * before any roundtrip.
+   */
+  perRowErrors?: boolean;
+  /**
+   * Explicit row-by-row escape hatch: loop `execute` over the rows.
+   * Default `false` and there is NO silent fallback - a driver without a
+   * batch mechanism refuses (`batch-unsupported`) instead of degrading.
+   */
+  rowByRow?: boolean;
+  /** Passed through to the vendor call(s) unfiltered (roadmap 4, point 7). */
+  vendorOptions?: Record<string, unknown>;
+}
+
+/**
+ * ResultSet of one `executeMany` call (roadmap P6). `dmlRowCounts` and
+ * `batchErrors` are present only where the mechanism can report them
+ * (capabilities `perRowBatchErrors` / the vendor's own per-row counts);
+ * row failures are `ConnectorError`s carrying the 0-based `rowIndex`.
+ */
+export interface ExecuteManyResult extends ResultSet {
+  /** Per-row affected counts when the mechanism reports them. */
+  dmlRowCounts?: number[];
+  /** Per-row failures of a `perRowErrors` run (Oracle batchErrors). */
+  batchErrors?: ConnectorError[];
+}
+
 /** Normalized column metadata (v1 subset per roadmap P7). */
 export interface ColumnMetaData {
   name: string;
@@ -230,6 +280,67 @@ export interface AdapterExecuteRequest {
 }
 
 /**
+ * What the core hands to an adapter for one batch (roadmap P6). Rows are
+ * already normalized row-by-row with the same strictness as
+ * `AdapterExecuteRequest`; the core guarantees a non-empty array. The
+ * adapter implements the mechanism pinned in its capability matrix entry
+ * (`capabilities.batchMechanism`) and nothing else.
+ */
+export interface AdapterBatchRequest {
+  sql: string;
+  bindMode: ResolvedBindMode;
+  /** One normalized bind list per row; every row shares the statement shape. */
+  rows: NormalizedBind[][];
+  /** Resolved autocommit decision (unified default true). */
+  autoCommit: boolean;
+  /**
+   * Maximum rows per vendor roundtrip (resolved from `ExecuteManyOptions`);
+   * undefined means the mechanism decides. An adapter may only shrink the
+   * chunk (protocol limits), never widen it.
+   */
+  chunkSize?: number;
+  /**
+   * Per-row error collection; the core has already gated this against
+   * `capabilities.perRowBatchErrors` before the adapter is reached.
+   */
+  perRowErrors: boolean;
+  /**
+   * Same object reference the caller passed to `executeMany`, never
+   * copied or filtered (roadmap 4 passthrough). Undefined when not given.
+   */
+  vendorOptions?: Record<string, unknown>;
+}
+
+/**
+ * What an adapter returns from one batch. `batchErrors` entries are
+ * mapped `ConnectorError`s whose `rowIndex` is the 0-based index into the
+ * request's `rows` (global across chunks).
+ */
+export interface AdapterBatchResult {
+  /** Total affected rows across all chunks. */
+  rowCount: number;
+  /**
+   * Result rows of a result-producing batch (pg `RETURNING`): the vendor
+   * rows of every statement (chunk or loop iteration), concatenated in
+   * execution (row) order. Mechanisms that return no rows (native batch)
+   * leave this undefined (docs/contract.md, result shape).
+   */
+  rows?: unknown[];
+  /** Column metadata of `rows` when the mechanism reports result fields. */
+  metaData?: ColumnMetaData[];
+  /** Per-row affected counts when the vendor reports them. */
+  dmlRowCounts?: number[];
+  /** Per-row failures of a `perRowErrors` run. */
+  batchErrors?: ConnectorError[];
+  /**
+   * OUT/INOUT values of the batch (roadmap 3.4): keyed by bind name (or
+   * 1-based slot for positional), each value the per-row array. Only the
+   * native-batch vendor with OUT support (Oracle) produces this.
+   */
+  outBinds?: Record<string, unknown>;
+}
+
+/**
  * Transaction primitives a driver exposes on top of `execute` (roadmap P5).
  * `withTransaction` is the unified layer over exactly this surface; the
  * dialect differences (BEGIN vs. implicit start, savepoint keywords, the
@@ -273,6 +384,14 @@ export interface DriverAdapter {
   readonly capabilities: Capabilities;
   /** One roundtrip: run a pre-normalized request, return a ResultSet. */
   execute(request: AdapterExecuteRequest): Promise<ResultSet>;
+  /**
+   * One batch on the mechanism pinned in this adapter's capability entry
+   * (roadmap P6). Optional so minimal doubles and future drivers may omit
+   * it; the unified `executeMany` then refuses with `batch-unsupported`
+   * instead of silently degrading to row-by-row. All three v1 adapters
+   * provide it.
+   */
+  executeBatch?(request: AdapterBatchRequest): Promise<AdapterBatchResult>;
   /** Release the underlying connection / pool resource. */
   close(): Promise<void>;
   /**
@@ -343,6 +462,17 @@ export interface TransactionOptions {
 export interface Connection {
   /** Execute one statement with named or positional binds (roadmap 3). */
   execute(sql: string, binds?: Bindings, options?: ExecuteOptions): Promise<ResultSet>;
+  /**
+   * Execute one statement for many bind rows (roadmap P6,
+   * docs/contract.md): the same strictness rules as `execute`, checked
+   * per row BEFORE any roundtrip; the batching mechanism follows
+   * `capabilities.batchMechanism`, never a silent row-by-row fallback.
+   */
+  executeMany(
+    sql: string,
+    rows: readonly Bindings[],
+    options?: ExecuteManyOptions,
+  ): Promise<ExecuteManyResult>;
   /** Capability discovery for the underlying driver. */
   readonly capabilities: Capabilities;
   /**

@@ -108,8 +108,9 @@ primitive behind it is `executeBatch`. Two mechanism paths, chosen by
 statement shape, never by caller flag:
 
 - **INSERT-shaped statements** (`INSERT ... VALUES (tuple) [RETURNING
-  ...]`, exactly one top-level VALUES clause) are rewritten to chunked
-  multi-row VALUES: one statement per at most `chunkSize` rows, further
+  ...]`, exactly one top-level VALUES clause and no placeholder outside
+  the tuple) are rewritten to chunked multi-row VALUES: one statement per
+  at most `chunkSize` rows, further
   shrunk to `floor(65535 / paramsPerRow)` because the Bind message
   parameter count is int16 (roadmap section 5; a row shape exceeding 65535
   parameters is refused up front as `batch-parameter-limit` - no pg
@@ -117,12 +118,21 @@ statement shape, never by caller flag:
   (`$row*params+n`, row-major, matching the concatenated values array);
   literals and quoted identifiers inside the tuple are copied byte-exact.
 - **Everything else** (UPDATE, DELETE, INSERT..SELECT, ON CONFLICT,
-  multi-tuple VALUES, ...) runs as a prepared-statement loop on one
-  client.
+  multi-tuple VALUES, an INSERT whose RETURNING body carries a
+  placeholder, ...) runs as a prepared-statement loop on one client.
+  The RETURNING case is review N2 (dbconn-p6-2026-12-27): a body
+  placeholder outside the tuple cannot be renumbered per row, so the
+  replicated statement would make every emitted row read row 0's value
+  while the later rows' values sit unreferenced - not expressible as
+  multi-row VALUES, and the loop binds each row's own values anyway.
 
 Both paths share the transaction frame: autocommit wraps the batch in
 BEGIN/COMMIT (abort on first error rolls the whole batch back),
-`autoCommit: false` joins the held transaction. The loop path aborts at
+`autoCommit: false` joins the held transaction. Both paths also
+concatenate the vendor result rows of a result-producing statement
+(`RETURNING`) in execution order into the batch result's `rows`, with
+`metaData` described once from the first result carrying fields; a
+DML-only batch reports no rows. The loop path aborts at
 the first failing row and stamps its `rowIndex` (it knows the row);
 multi-row VALUES failures are statement-level and carry no `rowIndex`.
 Per-row error matrices stay Oracle-only (`perRowErrors` is gated as

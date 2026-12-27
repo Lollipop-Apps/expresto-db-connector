@@ -233,8 +233,11 @@ events (JDBC parity).
 The batching mechanism is chosen by `capabilities.batchMechanism`, never
 by a driver switch in the core: Oracle and MariaDB map to `native-batch`,
 pg to chunked `multi-row-values` (INSERT-shaped statements) with a
-prepared-statement loop for statements that shape cannot express.
-`options.chunkSize` (positive integer) splits the rows into vendor
+prepared-statement loop for statements that shape cannot express - which
+includes any placeholder outside the single VALUES tuple (e.g. in a
+`RETURNING` body): tuple replication would bind every emitted row to
+row 0's value, so such statements take the loop, which binds each row's
+own values. `options.chunkSize` (positive integer) splits the rows into vendor
 roundtrips; pg additionally shrinks chunks to respect the int16 parameter
 limit of the Bind message (65535 per statement, `batch-parameter-limit`
 refuses a row shape that exceeds it even for one row). With `chunkSize`
@@ -248,8 +251,11 @@ row-by-row execution happens only through the explicit
 path per row (per-row events, abort at the first failing row with that
 row's `rowIndex`).
 
-Result shape: `{ rowCount, dmlRowCounts?, batchErrors?, outBinds? }`.
-`rowCount` is the total affected rows; `dmlRowCounts` carries per-row
+Result shape: `{ rowCount, rows?, metaData?, dmlRowCounts?, batchErrors?, outBinds? }`.
+`rowCount` is the total affected rows; `rows` and `metaData` are carried
+by result-producing statements (pg `RETURNING` on either mechanism path,
+and the `rowByRow` escape hatch) - the vendor result rows of every
+statement concatenated in row order; `dmlRowCounts` carries per-row
 counts where the vendor reports them; `outBinds` (Oracle array DML) keys
 per bind name with one value array per key. Row failures come back as
 `ConnectorError`s whose `rowIndex` is the 0-based index into the
@@ -1129,8 +1135,9 @@ primitive behind it is `executeBatch`. Two mechanism paths, chosen by
 statement shape, never by caller flag:
 
 - **INSERT-shaped statements** (`INSERT ... VALUES (tuple) [RETURNING
-  ...]`, exactly one top-level VALUES clause) are rewritten to chunked
-  multi-row VALUES: one statement per at most `chunkSize` rows, further
+  ...]`, exactly one top-level VALUES clause and no placeholder outside
+  the tuple) are rewritten to chunked multi-row VALUES: one statement per
+  at most `chunkSize` rows, further
   shrunk to `floor(65535 / paramsPerRow)` because the Bind message
   parameter count is int16 (roadmap section 5; a row shape exceeding 65535
   parameters is refused up front as `batch-parameter-limit` - no pg
@@ -1138,12 +1145,21 @@ statement shape, never by caller flag:
   (`$row*params+n`, row-major, matching the concatenated values array);
   literals and quoted identifiers inside the tuple are copied byte-exact.
 - **Everything else** (UPDATE, DELETE, INSERT..SELECT, ON CONFLICT,
-  multi-tuple VALUES, ...) runs as a prepared-statement loop on one
-  client.
+  multi-tuple VALUES, an INSERT whose RETURNING body carries a
+  placeholder, ...) runs as a prepared-statement loop on one client.
+  The RETURNING case is review N2 (dbconn-p6-2026-12-27): a body
+  placeholder outside the tuple cannot be renumbered per row, so the
+  replicated statement would make every emitted row read row 0's value
+  while the later rows' values sit unreferenced - not expressible as
+  multi-row VALUES, and the loop binds each row's own values anyway.
 
 Both paths share the transaction frame: autocommit wraps the batch in
 BEGIN/COMMIT (abort on first error rolls the whole batch back),
-`autoCommit: false` joins the held transaction. The loop path aborts at
+`autoCommit: false` joins the held transaction. Both paths also
+concatenate the vendor result rows of a result-producing statement
+(`RETURNING`) in execution order into the batch result's `rows`, with
+`metaData` described once from the first result carrying fields; a
+DML-only batch reports no rows. The loop path aborts at
 the first failing row and stamps its `rowIndex` (it knows the row);
 multi-row VALUES failures are statement-level and carry no `rowIndex`.
 Per-row error matrices stay Oracle-only (`perRowErrors` is gated as

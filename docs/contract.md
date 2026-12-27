@@ -108,8 +108,11 @@ events (JDBC parity).
 The batching mechanism is chosen by `capabilities.batchMechanism`, never
 by a driver switch in the core: Oracle and MariaDB map to `native-batch`,
 pg to chunked `multi-row-values` (INSERT-shaped statements) with a
-prepared-statement loop for statements that shape cannot express.
-`options.chunkSize` (positive integer) splits the rows into vendor
+prepared-statement loop for statements that shape cannot express - which
+includes any placeholder outside the single VALUES tuple (e.g. in a
+`RETURNING` body): tuple replication would bind every emitted row to
+row 0's value, so such statements take the loop, which binds each row's
+own values. `options.chunkSize` (positive integer) splits the rows into vendor
 roundtrips; pg additionally shrinks chunks to respect the int16 parameter
 limit of the Bind message (65535 per statement, `batch-parameter-limit`
 refuses a row shape that exceeds it even for one row). With `chunkSize`
@@ -123,8 +126,11 @@ row-by-row execution happens only through the explicit
 path per row (per-row events, abort at the first failing row with that
 row's `rowIndex`).
 
-Result shape: `{ rowCount, dmlRowCounts?, batchErrors?, outBinds? }`.
-`rowCount` is the total affected rows; `dmlRowCounts` carries per-row
+Result shape: `{ rowCount, rows?, metaData?, dmlRowCounts?, batchErrors?, outBinds? }`.
+`rowCount` is the total affected rows; `rows` and `metaData` are carried
+by result-producing statements (pg `RETURNING` on either mechanism path,
+and the `rowByRow` escape hatch) - the vendor result rows of every
+statement concatenated in row order; `dmlRowCounts` carries per-row
 counts where the vendor reports them; `outBinds` (Oracle array DML) keys
 per bind name with one value array per key. Row failures come back as
 `ConnectorError`s whose `rowIndex` is the 0-based index into the

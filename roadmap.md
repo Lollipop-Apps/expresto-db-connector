@@ -291,7 +291,9 @@ drivers, run twice per instance.
   `executeMany(sql, rows, options?)` on the Connection; Oracle ->
   native `executeMany` (per-row errors via `perRowErrors`), MariaDB ->
   `batch()` (chunked), pg -> chunked multi-row VALUES + prepared loop
-  fallback; mechanism routed via capabilities only, `chunkSize`
+  fallback (any placeholder outside the VALUES tuple, e.g. a RETURNING
+  body, reroutes to the loop - review N2; RETURNING rows merge into the
+  batch result); mechanism routed via capabilities only, `chunkSize`
   configurable (pg shrinks to the int16 Bind limit), silent row-by-row
   fallback forbidden (explicit `rowByRow` option only); row failures are
   `ConnectorError`s with `rowIndex`.

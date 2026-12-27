@@ -1,3 +1,10 @@
+---
+title: PostgreSQL adapter (P4)
+description: PostgreSQL adapter on node-postgres - :name bind translation with golden corpus, per-client prepared-statement cache, vendor pool and transaction primitives, error and metadata mapping. Read when working on or against the PostgreSQL adapter.
+group: Adapters
+order: 30
+full: true
+---
 # PostgreSQL adapter (P4)
 
 The pg adapter maps the vendor-neutral core contract (docs/contract.md)

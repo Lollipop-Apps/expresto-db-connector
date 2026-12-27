@@ -418,15 +418,20 @@ instances (docs/capabilities.md carries the matrix):
 
 | Level | pg 18.7 | MariaDB 12.3 | Oracle 23ai |
 |---|---|---|---|
-| `read-uncommitted` | accepted (`BEGIN ISOLATION LEVEL READ UNCOMMITTED`), executed as READ COMMITTED - pg has no dirty reads; `SHOW transaction_isolation` reports `read committed` | one-shot, real dirty reads (live: a second session's uncommitted UPDATE becomes visible) | refused pre-roundtrip (the server's own answer is ORA-02179) |
+| `read-uncommitted` | accepted (`BEGIN ISOLATION LEVEL READ UNCOMMITTED`), executed as READ COMMITTED - pg has no dirty reads; `SHOW transaction_isolation` echoes the requested `read uncommitted` (live 18.7) while the engine keeps READ COMMITTED semantics | one-shot, real dirty reads (live: a second session's uncommitted UPDATE becomes visible) | refused pre-roundtrip (the server's own answer is ORA-02179) |
 | `read-committed` | default | one-shot `SET TRANSACTION ISOLATION LEVEL READ COMMITTED` | Oracle's default; no statement needed |
 | `repeatable-read` | supported | the session default | refused pre-roundtrip (ORA-02179) |
 | `serializable` | supported (SSI) | supported | `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE` - must be the transaction's first statement (ORA-01453 proves it) |
 
 MariaDB scoping is a ONE-SHOT `SET TRANSACTION ...` sent before
-`START TRANSACTION`: it applies to exactly the next transaction, and the
-session falls back to its `REPEATABLE-READ` default afterwards (live
-read-back via `SELECT @@transaction_isolation`, asserted by the suite).
+`START TRANSACTION`: it applies to exactly the next transaction. The
+variable cannot prove this - `SELECT @@transaction_isolation` shows ONLY
+the session default (REPEATABLE-READ) and never a pending one-shot
+(live-pinned 12.3 fact) - so the suite proves the scope behaviorally:
+real dirty reads under READ UNCOMMITTED, snapshot discrimination
+READ COMMITTED vs REPEATABLE READ, and lock blocking under SERIALIZABLE
+(SET TRANSACTION inside an open transaction fails as 1568, which is why
+the primitive sends it before begin).
 
 ## The aborted state (pg) and serialization failures
 

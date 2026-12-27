@@ -14,12 +14,20 @@
     ],
     "isolationReadback": null,
     "defaultIsolation": null,
-    "supportedLevels": ["read-committed", "serializable"],
-    "gatedLevels": ["read-uncommitted", "repeatable-read"],
+    "supportedLevels": [
+      "read-committed",
+      "serializable"
+    ],
+    "gatedLevels": [
+      "read-uncommitted",
+      "repeatable-read"
+    ],
     "sessionPidSql": null,
     "killSql": null,
     "commitFailureKind": "deferred-constraint",
-    "commitFailureCodes": ["ORA-02091"],
+    "commitFailureCodes": [
+      "ORA-02091"
+    ],
     "serializationVendorCode": "ORA-08177",
     "releaseSavepointIsNoop": true
   },
@@ -27,6 +35,7 @@
     "tableName": "dbconn_p5_tx",
     "deferredTableName": "dbconn_p5_def",
     "dropStatements": [
+      "SET lock_timeout = '5s'",
       "DROP TABLE IF EXISTS dbconn_p5_tx",
       "DROP TABLE IF EXISTS dbconn_p5_def"
     ],
@@ -37,9 +46,14 @@
     ],
     "isolationReadback": "SHOW transaction_isolation",
     "defaultIsolation": "read committed",
-    "supportedLevels": ["read-uncommitted", "read-committed", "repeatable-read", "serializable"],
+    "supportedLevels": [
+      "read-uncommitted",
+      "read-committed",
+      "repeatable-read",
+      "serializable"
+    ],
     "isolationReadbackExpect": {
-      "read-uncommitted": "read committed",
+      "read-uncommitted": "read uncommitted",
       "read-committed": "read committed",
       "repeatable-read": "repeatable read",
       "serializable": "serializable"
@@ -47,7 +61,9 @@
     "sessionPidSql": "SELECT pg_backend_pid() AS pid",
     "killSql": "SELECT pg_terminate_backend(:pid) AS killed",
     "commitFailureKind": "deferred-constraint",
-    "commitFailureCodes": ["23505"],
+    "commitFailureCodes": [
+      "23505"
+    ],
     "serializationVendorCode": "40001",
     "releaseSavepointIsNoop": false
   },
@@ -55,21 +71,21 @@
     "tableName": "dbconn_p5_tx",
     "deferredTableName": null,
     "dropStatements": [
+      "SET SESSION lock_wait_timeout = 5",
       "DROP TABLE IF EXISTS dbconn_p5_tx"
     ],
     "missingObjectCode": "1146",
     "createStatements": [
       "CREATE TABLE dbconn_p5_tx (id INT PRIMARY KEY, v INT NOT NULL)"
     ],
-    "isolationReadback": "SELECT @@transaction_isolation AS iso",
-    "defaultIsolation": "REPEATABLE-READ",
-    "supportedLevels": ["read-uncommitted", "read-committed", "repeatable-read", "serializable"],
-    "isolationReadbackExpect": {
-      "read-uncommitted": "READ-UNCOMMITTED",
-      "read-committed": "READ-COMMITTED",
-      "repeatable-read": "REPEATABLE-READ",
-      "serializable": "SERIALIZABLE"
-    },
+    "isolationReadback": null,
+    "defaultIsolation": null,
+    "supportedLevels": [
+      "read-uncommitted",
+      "read-committed",
+      "repeatable-read",
+      "serializable"
+    ],
     "sessionPidSql": "SELECT CONNECTION_ID() AS id",
     "killSql": "KILL :pid",
     "commitFailureKind": "kill",

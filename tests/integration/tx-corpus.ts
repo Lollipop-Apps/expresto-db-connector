@@ -104,9 +104,11 @@ export function registerTxCorpus(dialect: TxDialect, makeAdapter: () => TxLiveAd
   afterAll(async () => {
     const adapter = makeAdapter();
     for (const sql of dialect.dropStatements) {
-      await ddl(adapter, sql, true, dialect.missingObjectCode);
+      // best-effort hygiene: a failed earlier test may still hold locks;
+      // the next run's beforeAll/setup recreates everything anyway.
+      await ddl(adapter, sql, true, dialect.missingObjectCode).catch(() => undefined);
     }
-    await adapter.close();
+    await adapter.close().catch(() => undefined);
   });
 
   it('withTransaction commits on return; the row is visible to another session', async () => {

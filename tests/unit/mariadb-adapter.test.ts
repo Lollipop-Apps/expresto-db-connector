@@ -14,6 +14,7 @@ import {
   rewritePositionalPlaceholders,
 } from '../../src/adapters/mariadb';
 import type {
+  MariaDbAdapter,
   MariaDbBatchCommand,
   MariaDbColumn,
   MariaDbCommand,
@@ -31,7 +32,7 @@ import {
 import { CAPABILITY_MATRIX } from '../../src/capabilities';
 import { createConnection } from '../../src/connection';
 import { ConnectorContractError, ConnectorError, isConnectorError, VENDOR_ERROR_CODE } from '../../src/errors';
-import type { AdapterExecuteRequest, NormalizedBind } from '../../src/types';
+import type { AdapterExecuteRequest, NormalizedBind, TransactionIsolationLevel } from '../../src/types';
 
 // ---------------------------------------------------------------------------
 // mariadb driver double
@@ -94,6 +95,10 @@ function okPacket(affectedRows: number): { affectedRows: number } {
 class FakeConnection implements MariaDbDriverConnection {
   readonly commands: MariaDbCommand[] = [];
   readonly batchCommands: MariaDbBatchCommand[] = [];
+  // Ordered action log (execute:/beginTransaction/commit/rollback): the P5
+  // dialect pins need the one-shot SET's position RELATIVE to
+  // beginTransaction(), which per-method counters alone cannot show.
+  readonly actions: string[] = [];
   result: unknown = rowsResult([]);
   batchResult: unknown = [okPacket(1)];
   failWith: unknown;
@@ -106,6 +111,7 @@ class FakeConnection implements MariaDbDriverConnection {
 
   async execute(command: MariaDbCommand): Promise<MariaDbDriverResult> {
     this.commands.push(command);
+    this.actions.push(`execute:${command.sql}`);
     if (this.failWith !== undefined) throw this.failWith;
     return this.result as MariaDbDriverResult;
   }
@@ -118,14 +124,17 @@ class FakeConnection implements MariaDbDriverConnection {
 
   async beginTransaction(): Promise<void> {
     this.begins += 1;
+    this.actions.push('beginTransaction');
   }
 
   async commit(): Promise<void> {
     this.commits += 1;
+    this.actions.push('commit');
   }
 
   async rollback(): Promise<void> {
     this.rollbacks += 1;
+    this.actions.push('rollback');
   }
 
   release(): void {
@@ -650,6 +659,68 @@ describe('transactions', () => {
     await adapter.commit();
     await adapter.rollback();
     expect(client.attrs).toHaveLength(0);
+    await adapter.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P5 dialect pins (roadmap P5, docs/transactions.md)
+//
+// MariaDB dialect facts (live 12.3): isolation is a ONE-SHOT
+// `SET TRANSACTION ISOLATION LEVEL ...` that must arrive BEFORE
+// beginTransaction() (inside an open transaction the server answers 1568),
+// and savepoints are native statements on the mandatory prepared route.
+// The unified runner suite is dialect-neutral, so these fake-driver pins
+// are the only offline guard on these templates (review N1, t_ad4c61a6).
+// ---------------------------------------------------------------------------
+
+describe('mariadb adapter: P5 dialect pins (one-shot isolation, prepared-route savepoints)', () => {
+  function primitives(adapter: MariaDbAdapter) {
+    const tx = adapter.transactions;
+    if (tx === undefined) throw new Error('mariadb adapter must provide transaction primitives (P5)');
+    return tx;
+  }
+
+  it('isolation arrives as ONE-SHOT SET TRANSACTION on the prepared route BEFORE beginTransaction', async () => {
+    const expected: ReadonlyArray<[TransactionIsolationLevel, string]> = [
+      ['read-uncommitted', 'SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED'],
+      ['read-committed', 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED'],
+      ['repeatable-read', 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'],
+      ['serializable', 'SET TRANSACTION ISOLATION LEVEL SERIALIZABLE'],
+    ];
+    for (const [level, sql] of expected) {
+      const client = new FakeClient();
+      const adapter = createMariaDbAdapter(baseOptions(), { client });
+      await primitives(adapter).begin(level);
+      const held = firstConn(client);
+      expect(held.actions).toEqual([`execute:${sql}`, 'beginTransaction']);
+      expect(held.commands.map((command) => command.sql)).toEqual([sql]);
+      await adapter.close();
+    }
+  });
+
+  it('begin without a level sends no SET, only the vendor beginTransaction', async () => {
+    const client = new FakeClient();
+    const adapter = createMariaDbAdapter(baseOptions(), { client });
+    await primitives(adapter).begin();
+    expect(firstConn(client).actions).toEqual(['beginTransaction']);
+    await adapter.close();
+  });
+
+  it('savepoint triple rides the mandatory prepared route in dialect order', async () => {
+    const client = new FakeClient();
+    const adapter = createMariaDbAdapter(baseOptions(), { client });
+    const tx = primitives(adapter);
+    await tx.begin();
+    const held = firstConn(client);
+    await tx.savepoint('x');
+    await tx.rollbackToSavepoint('x');
+    await tx.releaseSavepoint('x');
+    expect(held.commands.map((command) => command.sql)).toEqual([
+      'SAVEPOINT x',
+      'ROLLBACK TO SAVEPOINT x',
+      'RELEASE SAVEPOINT x',
+    ]);
     await adapter.close();
   });
 });
